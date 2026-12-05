@@ -36,6 +36,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Fixed template footnote styles never being applied when a Word template names them `footnote text` and `footnote reference`, and report generation failing when a template names the paragraph style `Footnote Text`; the template linter now also describes Footnote Text as a paragraph style
 * Fixed PowerPoint finding notes starting with the literal text `finding["title"]` instead of the finding's title, and a stray comma under the network detection heading
 
+## [7.3.7] - 4 December 2026
+
+### Added
+
+* Added inline comment threads to collaborative rich-text editors so reviewers can comment on selected text, reply, and resolve discussions. Thanks to [@domwhewell-sage](https://github.com/domwhewell-sage) for the contribution ([#960](https://github.com/GhostManager/Ghostwriter/pull/960)).
+* Added filters for choosing an activity log or selecting projects and clients when creating service tokens
+* Added project status filters to the log and project pickers when creating service tokens
+
+### Fixed
+
+* Removed duplicate project choices from the service token creation form
+* Fixed tab changes adding extra browser history entries and kept direct tab links current during keyboard navigation
+* Matched the Domain and Server Connections table headers to the other project dashboard tables
+* Improved Domain Library filtering and empty states, added category chips and checkout project end dates, and highlighted approaching and past expiration dates in the visible Expiration Date column (closes #1014)
+
 ## [7.3.6] - 25 November 2026
 
 ### Fixed
