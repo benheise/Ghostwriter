@@ -36,6 +36,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Fixed template footnote styles never being applied when a Word template names them `footnote text` and `footnote reference`, and report generation failing when a template names the paragraph style `Footnote Text`; the template linter now also describes Footnote Text as a paragraph style
 * Fixed PowerPoint finding notes starting with the literal text `finding["title"]` instead of the finding's title, and a stray comma under the network detection heading
 
+## [7.3.8] - 5 December 2026
+
+### Changed
+
+* Tuned the shared page layout for 1920x1080px displays
+  * Pages will work as they always have on these screens
+  * On ultra wide monitors, contents are now constrained so they do not stretch too widely
+  * Dashboards, libraries, and editors fill the space beside the sidebar up to 1920px in width
+
+### Fixed
+
+* Fixed a collaborative rich-text editor startup crash observed in Firefox by waiting for the editor view before attaching inline comment and evidence listeners
+
+### Security
+
+* Updated Django to 5.2.20 to incorporate upstream security fixes ([Django release notes](https://docs.djangoproject.com/en/5.2/releases/5.2.20/))
+* Updated DOMPurify to 3.5.0 in `npm` and in the activity log's bundled offline copy
+* Updated `ws` to v8.23.1
+
 ## [7.3.7] - 4 December 2026
 
 ### Added
