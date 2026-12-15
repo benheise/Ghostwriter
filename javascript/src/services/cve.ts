@@ -1,7 +1,10 @@
 /// CVE identifier helpers shared by the collaboration server and the browser forms.
 
-/** A CVE identifier: the year, then a sequence number of at least four digits. */
-export const CVE_ID_PATTERN = /^CVE-\d{4}-\d{4,}$/;
+/**
+ * A CVE identifier: the year, then a sequence number of four to nineteen ASCII digits.
+ * The same bounds as `CVE_ID_PATTERN` in `ghostwriter/reporting/validators.py`.
+ */
+export const CVE_ID_PATTERN = /^CVE-[0-9]{4}-[0-9]{4,19}$/;
 
 /** Characters that separate CVE identifiers typed or pasted into the editor. */
 export const CVE_ID_DELIMITERS = "[,;\\s]+";
@@ -11,9 +14,10 @@ export function normalizeCve(value: string): string {
     return value.trim().toUpperCase();
 }
 
-function sortKey(cve: string): [number, number] {
+/** The year, and the sequence number without leading zeros (kept as text: it can exceed 2^53). */
+function sortKey(cve: string): [number, string] {
     const [, year, number] = cve.split("-");
-    return [parseInt(year, 10), parseInt(number, 10)];
+    return [parseInt(year, 10), number.replace(/^0+(?=[0-9])/, "")];
 }
 
 /**
@@ -31,7 +35,8 @@ export function cleanCves(value: unknown): string[] {
     return Array.from(valid).sort((a, b) => {
         const [ay, an] = sortKey(a);
         const [by, bn] = sortKey(b);
-        return ay - by || an - bn;
+        // Numbers of equal length compare correctly as text
+        return ay - by || an.length - bn.length || (an < bn ? -1 : an > bn ? 1 : 0);
     });
 }
 

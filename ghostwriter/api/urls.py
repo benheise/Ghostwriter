@@ -55,6 +55,7 @@ from ghostwriter.api.views import (
     SetTags,
     detect_passive_voice,
 )
+from ghostwriter.vulnintel.views import GraphqlFindingCvesChangeEvent
 
 app_name = "api"
 
@@ -142,6 +143,11 @@ urlpatterns = [
         "event/evidence/update",
         csrf_exempt(GraphqlEvidenceUpdateEvent.as_view()),
         name="graphql_evidence_update_event",
+    ),
+    path(
+        "event/finding/cves",
+        csrf_exempt(GraphqlFindingCvesChangeEvent.as_view()),
+        name="graphql_finding_cves_change_event",
     ),
     path("ajax/token/revoke/<int:pk>", ApiKeyRevoke.as_view(), name="ajax_revoke_token"),
     path(

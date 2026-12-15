@@ -6410,6 +6410,23 @@ class ReportTemplateFilterTests(TestCase):
         new_date = format_datetime(test_date, self.new_date_string)
         self.assertEqual(new_date, "Mar 28, 2022")
 
+    def test_dates_in_a_day_first_numeric_format_are_read_day_first(self):
+        # Ghostwriter formats report dates with DATE_FORMAT before templates see them; dateutil
+        # alone reads 03/11/2026 month-first, as 11 March
+        for date_format, text in (("d/m/Y", "03/11/2026"), ("d.m.Y", "03.11.2026"), ("j/n/y", "3/11/26")):
+            with self.settings(DATE_FORMAT=date_format):
+                self.assertEqual(format_datetime(text, "Y-m-d"), "2026-11-03", date_format)
+                self.assertEqual(format_datetime(add_days(text, 10), "Y-m-d"), "2026-11-17", date_format)
+        # Formats that were never ambiguous, and dates typed in another format, read as before
+        with self.settings(DATE_FORMAT="m/d/Y"):
+            self.assertEqual(format_datetime("03/11/2026", "Y-m-d"), "2026-03-11")
+        with self.settings(DATE_FORMAT="d M Y"):
+            self.assertEqual(format_datetime("03/11/2026", "Y-m-d"), "2026-03-11")
+            self.assertEqual(format_datetime("2026-11-03", "d M Y"), "03 Nov 2026")
+        with self.settings(DATE_FORMAT="d/m/Y"):
+            self.assertEqual(format_datetime("2026-11-03", "Y-m-d"), "2026-11-03")
+            self.assertEqual(format_datetime("25/11/2026", "Y-m-d"), "2026-11-25")
+
     def test_format_datetime_with_invalid_string(self):
         test_date = "Not a Date"
         with self.assertRaises(InvalidFilterValue):

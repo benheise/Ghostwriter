@@ -13,10 +13,10 @@ from django.test import TestCase
 from django.urls import reverse
 
 # Ghostwriter Libraries
-from ghostwriter.factories import AdminFactory, FindingFactory, MgrFactory
+from ghostwriter.factories import AdminFactory, FindingFactory, MgrFactory, UserFactory
 from ghostwriter.vulnintel import feeds
 from ghostwriter.vulnintel.models import EpssScore, KnownExploitedVulnerability, VulnIntelConfiguration
-from ghostwriter.vulnintel.tasks import REFRESH_TASK
+from ghostwriter.vulnintel.tasks import REFRESH_TASK, TASK_TIMEOUT
 from ghostwriter.vulnintel.tests.fixtures import epss_document, kev_document, kev_entry
 
 PASSWORD = "SuperNaturalReporting!"
@@ -84,7 +84,7 @@ class ConfigurationAdminTests(TestCase):
         config.enable_epss = True
         config.save()
         response = self.client.post(self.refresh_url, follow=True)
-        async_task.assert_called_once_with(REFRESH_TASK)
+        async_task.assert_called_once_with(REFRESH_TASK, q_options={"timeout": TASK_TIMEOUT})
         self.assertContains(response, "Refresh queued")
 
     @mock.patch("ghostwriter.vulnintel.admin.async_task")
@@ -99,7 +99,22 @@ class ConfigurationAdminTests(TestCase):
         self.client.logout()
         self.client.login(username=self.manager.username, password=PASSWORD)
         response = self.client.post(self.refresh_url)
-        self.assertNotEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/login/", response["Location"])
+        async_task.assert_not_called()
+
+    @mock.patch("ghostwriter.vulnintel.admin.async_task")
+    def test_refresh_needs_permission_to_change_the_settings(self, async_task):
+        # Staff who can open the admin site but may not change this page
+        staff = UserFactory(password=PASSWORD)
+        # Saving a user sets is_staff from the role, so set it underneath
+        type(staff).objects.filter(pk=staff.pk).update(is_staff=True)
+        config = VulnIntelConfiguration.get_solo()
+        config.enable_epss = True
+        config.save()
+        self.client.logout()
+        self.client.login(username=staff.username, password=PASSWORD)
+        self.assertEqual(self.client.post(self.refresh_url).status_code, 403)
         async_task.assert_not_called()
 
     def test_kev_and_epss_lists_are_read_only(self):

@@ -360,3 +360,19 @@ event_triggers:
     headers:
       - name: Hasura-Action-Secret
         value_from_env: HASURA_ACTION_SECRET
+  - name: ChangeReportFindingCves
+    definition:
+      enable_manual: false
+      insert:
+        columns: '*'
+      update:
+        columns:
+          - cves
+    retry_conf:
+      interval_sec: 10
+      num_retries: 0
+      timeout_sec: 60
+    webhook: '{{ACTIONS_URL_BASE}}/event/finding/cves'
+    headers:
+      - name: Hasura-Action-Secret
+        value_from_env: HASURA_ACTION_SECRET

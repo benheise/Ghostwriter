@@ -18,6 +18,7 @@ from ghostwriter.modules.shared import get_tags_for_queryset
 from ghostwriter.reporting.filters import FindingFilter
 from ghostwriter.reporting.forms import FindingNoteForm
 from ghostwriter.reporting.models import Finding, FindingNote, ReportFindingLink
+from ghostwriter.reporting.validators import is_cve_fragment
 
 logger = logging.getLogger(__name__)
 
@@ -66,11 +67,12 @@ class FindingListView(RoleBasedAccessControlMixin, ListView):
                 "Displaying search results for: {}".format(search_term),
                 extra_tags="alert-success",
             )
-            findings = findings.filter(
-                Q(title__icontains=search_term)
-                | Q(description__icontains=search_term)
-                | Q(cves__icontains=search_term)
-            )
+            query = Q(title__icontains=search_term) | Q(description__icontains=search_term)
+            # CVE IDs are stored as a JSON list and matched as text, so only search them for
+            # something that can be part of a CVE ID; "[" or a quote would match the JSON itself
+            if is_cve_fragment(search_term):
+                query |= Q(cves__icontains=search_term)
+            findings = findings.filter(query)
         findings = findings.order_by("severity__weight", "-cvss_score", "finding_type", "title")
         return findings
 

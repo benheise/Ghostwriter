@@ -6,12 +6,16 @@ import gzip
 import io
 import json
 import re
+import time
+import zlib
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 # 3rd Party Libraries
 import requests
+import urllib3
 
 # Ghostwriter Libraries
 from ghostwriter.reporting.validators import CVE_ID_PATTERN
@@ -22,6 +26,11 @@ MIN_KEV_ENTRIES = 1000
 MIN_EPSS_ROWS = 100000
 
 GZIP_MAGIC = b"\x1f\x8b"
+READ_CHUNK = 65536
+# A download may follow this many redirects, each of which must stay on HTTPS
+MAX_REDIRECTS = 5
+# The request timeout bounds each connection attempt and each read; a whole download gets this many times it
+DOWNLOAD_TIMEOUT_FACTOR = 5
 USER_AGENT = "Ghostwriter vulnerability intelligence (+https://github.com/benheise/Ghostwriter)"
 EPSS_HEADER = re.compile(r"model_version:(?P<model>[^,\s]+).*?score_date:(?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})")
 
@@ -46,29 +55,114 @@ class EpssScores:
     scores: dict[str, tuple[float, float]] = field(default_factory=dict)
 
 
+def display_url(url):
+    """Return ``url`` without credentials, query string, or fragment, for messages, logs, and task results."""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        if parts.port:
+            host = f"{host}:{parts.port}"
+        return urlunsplit((parts.scheme, host, parts.path, "", ""))
+    except ValueError:
+        return "the feed address"
+
+
+def _megabytes(max_bytes):
+    return max(max_bytes // (1024 * 1024), 1)
+
+
+def _read_capped(stream, max_bytes, too_large):
+    """Read ``stream`` in chunks and raise ``FeedError(too_large)`` as soon as it passes ``max_bytes``."""
+    body = bytearray()
+    while True:
+        chunk = stream.read(READ_CHUNK)
+        if not chunk:
+            return bytes(body)
+        body.extend(chunk)
+        if max_bytes and len(body) > max_bytes:
+            raise FeedError(too_large)
+
+
+def gunzip(data, max_bytes, name):
+    """
+    Decompress gzip ``data`` without ever holding more than ``max_bytes`` (plus one chunk) of output,
+    whatever the data claims to expand to. Raises ``FeedError`` if it is larger or damaged.
+    """
+    too_large = f"The decompressed {name} is larger than the {_megabytes(max_bytes or 0)} MB limit"
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
+            return _read_capped(stream, max_bytes, too_large)
+    except (OSError, EOFError, zlib.error) as exception:
+        raise FeedError(f"The {name} could not be decompressed: {exception}") from exception
+
+
 def download(url, timeout, max_bytes):
     """
     Return the body of ``url`` as bytes.
 
-    TLS certificates are verified and the proxy settings in the environment are honoured. Raises
-    ``FeedError`` if the request fails, a redirect leaves HTTPS, or the body is larger than ``max_bytes``.
+    TLS certificates are verified and the proxy settings in the environment are honoured. ``timeout``
+    bounds each connection attempt and each read, and the whole download is abandoned after
+    ``DOWNLOAD_TIMEOUT_FACTOR`` times as long. Redirects are followed one at a time and only to HTTPS
+    addresses. Raises ``FeedError`` if the request fails, a redirect leaves HTTPS, or the body is larger
+    than ``max_bytes`` (as sent, and again once any transport compression is undone). Messages name the
+    address without its credentials or query string.
     """
+    shown = display_url(url)
+    too_large = f"{shown} is larger than the {_megabytes(max_bytes)} MB limit"
+    deadline = time.monotonic() + max(timeout, 1) * DOWNLOAD_TIMEOUT_FACTOR
+    # Ask for the file as it is: transport compression would let a small answer expand without limit
+    headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}
+    current = url
     try:
-        with requests.get(url, timeout=timeout, stream=True, headers={"User-Agent": USER_AGENT}) as response:
-            if not response.url.lower().startswith("https://"):
-                raise FeedError(f"{url} redirected to a non-HTTPS address")
-            response.raise_for_status()
-            declared = response.headers.get("Content-Length")
-            if declared and declared.isdigit() and int(declared) > max_bytes:
-                raise FeedError(f"{url} is larger than the {max_bytes // (1024 * 1024)} MB limit")
-            body = bytearray()
-            for chunk in response.iter_content(chunk_size=65536):
-                body.extend(chunk)
-                if len(body) > max_bytes:
-                    raise FeedError(f"{url} is larger than the {max_bytes // (1024 * 1024)} MB limit")
-            return bytes(body)
-    except requests.RequestException as exception:
-        raise FeedError(f"Could not download {url}: {exception}") from exception
+        with requests.Session() as session:
+            for _ in range(MAX_REDIRECTS + 1):
+                if not current.lower().startswith("https://"):
+                    raise FeedError(f"{shown} redirected to a non-HTTPS address")
+                response = session.get(current, timeout=timeout, stream=True, headers=headers, allow_redirects=False)
+                with response:
+                    if response.is_redirect or response.is_permanent_redirect:
+                        current = urljoin(current, response.headers.get("Location", ""))
+                        continue
+                    response.raise_for_status()
+                    declared = response.headers.get("Content-Length")
+                    if declared and declared.isdigit() and int(declared) > max_bytes:
+                        raise FeedError(too_large)
+                    body = bytearray()
+                    while True:
+                        # The raw stream, so what counts against the limit is what the server sent.
+                        # read1 returns after one read from the network, so a server that trickles
+                        # data cannot keep this loop away from the deadline check.
+                        chunk = response.raw.read1(READ_CHUNK, decode_content=False)
+                        if not chunk:
+                            break
+                        body.extend(chunk)
+                        if len(body) > max_bytes:
+                            raise FeedError(too_large)
+                        if time.monotonic() > deadline:
+                            raise FeedError(
+                                f"{shown} did not finish downloading in "
+                                f"{max(timeout, 1) * DOWNLOAD_TIMEOUT_FACTOR} seconds"
+                            )
+                    encoding = response.headers.get("Content-Encoding", "").strip().lower()
+                    if encoding in ("gzip", "x-gzip"):
+                        # The server compressed the answer anyway; undo it under the same limit
+                        return gunzip(bytes(body), max_bytes, f"answer from {shown}")
+                    if encoding not in ("", "identity"):
+                        raise FeedError(f"{shown} answered with an unsupported encoding ({encoding[:32]})")
+                    return bytes(body)
+            raise FeedError(f"{shown} redirected more than {MAX_REDIRECTS} times")
+    except requests.HTTPError as exception:
+        status = getattr(exception.response, "status_code", None)
+        raise FeedError(f"Could not download {shown}: HTTP {status or 'error'}") from exception
+    except (requests.RequestException, urllib3.exceptions.HTTPError, OSError) as exception:
+        # The libraries' own messages repeat the full address, so name the kind of failure instead
+        raise FeedError(f"Could not download {shown}: {exception.__class__.__name__}") from exception
+
+
+def _text(value, limit=None):
+    """Feed text as a string PostgreSQL can store (it rejects NUL characters), cut to ``limit``."""
+    text = str(value or "").replace("\x00", "")
+    return text[:limit] if limit else text
 
 
 def _parse_date(value):
@@ -97,13 +191,13 @@ def parse_kev(data):
     """Parse CISA's KEV catalog (JSON) and return a ``KevCatalog``. Raises ``FeedError`` if it looks wrong."""
     try:
         document = json.loads(data)
-    except (ValueError, UnicodeDecodeError) as exception:
-        raise FeedError(f"The KEV catalog is not valid JSON: {exception}") from exception
+    except (ValueError, UnicodeDecodeError, RecursionError) as exception:
+        raise FeedError(f"The KEV catalog is not valid JSON: {exception.__class__.__name__}") from exception
     if not isinstance(document, dict) or not isinstance(document.get("vulnerabilities"), list):
         raise FeedError("The KEV catalog has no list of vulnerabilities")
 
     catalog = KevCatalog(
-        version=str(document.get("catalogVersion") or "")[:64],
+        version=_text(document.get("catalogVersion"), 64),
         released_at=_parse_datetime(document.get("dateReleased")),
     )
     seen = set()
@@ -117,16 +211,16 @@ def parse_kev(data):
         catalog.entries.append(
             {
                 "cve_id": cve_id,
-                "vendor": str(item.get("vendorProject") or "")[:255],
-                "product": str(item.get("product") or "")[:255],
-                "name": str(item.get("vulnerabilityName") or "")[:500],
+                "vendor": _text(item.get("vendorProject"), 255),
+                "product": _text(item.get("product"), 255),
+                "name": _text(item.get("vulnerabilityName"), 500),
                 "date_added": _parse_date(item.get("dateAdded")),
                 "due_date": _parse_date(item.get("dueDate")),
                 "known_ransomware": str(item.get("knownRansomwareCampaignUse") or "").strip().lower() == "known",
-                "short_description": str(item.get("shortDescription") or ""),
-                "required_action": str(item.get("requiredAction") or ""),
-                "notes": str(item.get("notes") or ""),
-                "cwes": [str(cwe) for cwe in cwes] if isinstance(cwes, list) else [],
+                "short_description": _text(item.get("shortDescription")),
+                "required_action": _text(item.get("requiredAction")),
+                "notes": _text(item.get("notes")),
+                "cwes": [_text(cwe, 32) for cwe in cwes[:50]] if isinstance(cwes, list) else [],
             }
         )
 
@@ -157,41 +251,39 @@ def parse_epss(data, wanted=None, max_bytes=None):
     sanity check. ``max_bytes`` limits the decompressed size. Raises ``FeedError`` if it looks wrong.
     """
     if data[:2] == GZIP_MAGIC:
-        stream = gzip.GzipFile(fileobj=io.BytesIO(data))
-    else:
-        stream = io.BytesIO(data)
-    text = io.TextIOWrapper(stream, encoding="utf-8", errors="replace", newline="")
+        data = gunzip(data, max_bytes, "EPSS file")
+    elif max_bytes and len(data) > max_bytes:
+        raise FeedError(f"The EPSS file is larger than the {_megabytes(max_bytes)} MB limit")
+    rows = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace", newline="")
 
-    read = 0
-
-    def lines():
-        nonlocal read
-        try:
-            for line in text:
-                read += len(line)
-                if max_bytes and read > max_bytes:
-                    raise FeedError(
-                        f"The decompressed EPSS file is larger than the {max_bytes // (1024 * 1024)} MB limit"
-                    )
-                yield line
-        except (OSError, EOFError) as exception:
-            raise FeedError(f"The EPSS file could not be decompressed: {exception}") from exception
-
-    rows = lines()
     first = next(rows, "")
     match = EPSS_HEADER.search(first) if first.startswith("#") else None
     if not match:
         raise FeedError("The EPSS file does not start with its model version and score date")
+    try:
+        score_date = date.fromisoformat(match.group("date"))
+    except ValueError as exception:
+        raise FeedError(f"The EPSS file has an impossible score date ({match.group('date')})") from exception
     header = next(rows, "").strip().lower()
     if header.replace(" ", "") != "cve,epss,percentile":
         raise FeedError("The EPSS file does not have the columns cve, epss and percentile")
 
-    result = EpssScores(
-        model_version=match.group("model")[:64],
-        score_date=date.fromisoformat(match.group("date")),
-        total_rows=0,
-    )
-    for record in csv.reader(rows):
+    result = EpssScores(model_version=_text(match.group("model"), 64), score_date=score_date, total_rows=0)
+    try:
+        _read_epss_rows(csv.reader(rows), wanted, result)
+    except csv.Error as exception:
+        raise FeedError(f"The EPSS file is not valid CSV: {exception}") from exception
+
+    if result.total_rows < MIN_EPSS_ROWS:
+        raise FeedError(
+            f"The EPSS file has only {result.total_rows} rows; "
+            f"expected at least {MIN_EPSS_ROWS}, so it is probably truncated"
+        )
+    return result
+
+
+def _read_epss_rows(records, wanted, result):
+    for record in records:
         if len(record) < 3:
             continue
         result.total_rows += 1
@@ -202,30 +294,27 @@ def parse_epss(data, wanted=None, max_bytes=None):
         if CVE_ID_PATTERN.match(cve_id) and epss is not None and percentile is not None:
             result.scores[cve_id] = (epss, percentile)
 
-    if result.total_rows < MIN_EPSS_ROWS:
-        raise FeedError(
-            f"The EPSS file has only {result.total_rows} rows; "
-            f"expected at least {MIN_EPSS_ROWS}, so it is probably truncated"
-        )
-    return result
 
-
-def parse_epss_api(data):
+def parse_epss_api(data, wanted=None):
     """
     Parse a response from FIRST's EPSS API and return ``{cve_id: (epss, percentile, score_date)}``.
-    Raises ``FeedError`` if the response is not a successful API answer.
+    Only the CVE IDs in ``wanted`` are kept, when it is given, so an answer cannot add scores nobody
+    asked for. Raises ``FeedError`` if the response is not a successful API answer.
     """
     try:
         document = json.loads(data)
-    except (ValueError, UnicodeDecodeError) as exception:
-        raise FeedError(f"The EPSS API answer is not valid JSON: {exception}") from exception
+    except (ValueError, UnicodeDecodeError, RecursionError) as exception:
+        raise FeedError(f"The EPSS API answer is not valid JSON: {exception.__class__.__name__}") from exception
     if not isinstance(document, dict) or str(document.get("status", "")).upper() != "OK":
         raise FeedError("The EPSS API did not answer OK")
     scores = {}
-    for item in document.get("data") or []:
+    rows = document.get("data")
+    for item in rows if isinstance(rows, list) else []:
         if not isinstance(item, dict):
             continue
         cve_id = str(item.get("cve", "")).strip().upper()
+        if wanted is not None and cve_id not in wanted:
+            continue
         epss, percentile = _score(item.get("epss")), _score(item.get("percentile"))
         score_date = _parse_date(item.get("date"))
         if CVE_ID_PATTERN.match(cve_id) and epss is not None and percentile is not None and score_date:

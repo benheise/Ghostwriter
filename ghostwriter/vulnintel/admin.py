@@ -13,7 +13,7 @@ from django_q.tasks import async_task
 from ghostwriter.singleton.admin import SingletonModelAdmin
 from ghostwriter.vulnintel.models import EpssScore, KnownExploitedVulnerability, VulnIntelConfiguration
 from ghostwriter.vulnintel.schedule import get_refresh_schedule
-from ghostwriter.vulnintel.tasks import REFRESH_TASK
+from ghostwriter.vulnintel.tasks import REFRESH_TASK, TASK_TIMEOUT
 
 STATUS_FIELDS = (
     "schedule_status",
@@ -120,7 +120,7 @@ class VulnIntelConfigurationAdmin(SingletonModelAdmin):
             self.message_user(request, "Enable at least one source before refreshing.", messages.WARNING)
             return HttpResponseRedirect(change_url)
         try:
-            async_task(REFRESH_TASK)
+            async_task(REFRESH_TASK, q_options={"timeout": TASK_TIMEOUT})
         except Exception as exception:  # pylint: disable=broad-exception-caught
             self.message_user(request, f"Could not queue the refresh: {exception}", messages.ERROR)
         else:

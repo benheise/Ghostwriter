@@ -15,7 +15,7 @@ from crispy_forms.layout import HTML, ButtonHolder, Column, Div, Layout, Row, Su
 # Ghostwriter Libraries
 from ghostwriter.modules.custom_layout_object import SwitchToggle
 from ghostwriter.modules.shared import search_tags
-from ghostwriter.reporting.validators import CVE_ID_PATTERN, CVE_ID_SEPARATORS
+from ghostwriter.reporting.validators import CVE_ID_PATTERN, CVE_ID_SEPARATORS, is_cve_fragment
 from ghostwriter.reporting.models import (
     Archive,
     Finding,
@@ -208,18 +208,20 @@ class FindingFilter(django_filters.FilterSet):
     def search_cves(self, queryset, name, value):
         """
         Filter findings by CVE identifiers. A full identifier must match exactly and part of one
-        matches as a substring. Separate several with commas or spaces to match any of them.
+        matches as a substring. Separate several with commas or spaces to match any of them. A term
+        that cannot be part of a CVE identifier matches nothing.
         """
+        terms = [term.upper() for term in CVE_ID_SEPARATORS.split(value.strip()) if term]
+        if not terms:
+            return queryset
         query = Q()
-        for term in CVE_ID_SEPARATORS.split(value.strip()):
-            if not term:
-                continue
-            term = term.upper()
+        for term in terms:
             if CVE_ID_PATTERN.match(term):
                 query |= Q(cves__contains=[term])
-            else:
+            elif is_cve_fragment(term):
+                # The list is matched as JSON text, so other characters could match its punctuation
                 query |= Q(cves__icontains=term)
-        return queryset.filter(query) if query else queryset
+        return queryset.filter(query) if query else queryset.none()
 
 
 class ObservationFilter(django_filters.FilterSet):

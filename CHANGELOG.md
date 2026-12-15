@@ -31,6 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+* Fixed a CVE ID with an oversized sequence number breaking the findings library, the report page, report generation, and the EPSS refresh; CVE IDs are now limited to ASCII digits and sequence numbers of four to nineteen digits, in the editor and on the server
+* Fixed CVE IDs saved in the collaborative editor or through GraphQL never getting their EPSS lookup; Hasura now reports those changes to Ghostwriter with two event triggers
+* Fixed the vulnerability intelligence refresh drifting off its configured Run Time, and staying shifted after one late run
+* Fixed one feed with a future date blocking every later refresh; such feeds are now rejected, and a stored future date no longer counts
+* Hardened vulnerability intelligence downloads: redirects are followed only to HTTPS, a whole download has a time limit, the decompressed size is capped as data is unpacked, malformed files fail with a clear message, an EPSS lookup stores only the CVE IDs it asked for, a refresh no longer removes a score looked up while it was downloading, and messages leave out credentials in feed addresses
+* Fixed the `format_datetime` and `add_days` filters reading dates in a day-first numeric `DATE_FORMAT` (such as `d/m/Y`) month-first, so `report_date|format_datetime("Y-m-d")` on 3 November gave 11 March
+* Fixed searching the findings library for `[`, `]`, or a quote matching every finding through the stored CVE ID list
 * Fixed the severity under each finding in the default Word template being blank; the template now prints `severity_rt` with the `{{r ... }}` rich-text tag
 * Fixed the default report and project download filenames omitting the project type; they referred to `project.project_type`, which is not in the report context, and now use `project.type` (a migration updates saved filenames that use the old variable)
 * Fixed template footnote styles never being applied when a Word template names them `footnote text` and `footnote reference`, and report generation failing when a template names the paragraph style `Footnote Text`; the template linter now also describes Footnote Text as a paragraph style

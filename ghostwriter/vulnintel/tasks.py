@@ -2,6 +2,7 @@
 
 # Standard Libraries
 import logging
+from datetime import timedelta
 from urllib.parse import urlencode
 
 # Django Imports
@@ -23,6 +24,10 @@ LOOKUP_TASK = "ghostwriter.vulnintel.tasks.lookup_epss_scores"
 EPSS_API_BATCH = 100
 # One lookup never asks for more than this many CVE IDs; the next refresh covers the rest
 EPSS_LOOKUP_LIMIT = 1000
+# Feeds are dated in UTC; allow for clock differences, but no feed is from the day after tomorrow
+MAX_FUTURE_SKEW = timedelta(days=1)
+# How long Django Q lets the queued refresh and lookup tasks run before stopping them (seconds)
+TASK_TIMEOUT = 900
 
 KEV_FIELDS = [
     "vendor",
@@ -59,12 +64,16 @@ def referenced_cves():
 
 def apply_kev(catalog, config):
     """Store a parsed KEV catalog, mark entries CISA dropped, and record the run. Returns a summary."""
-    if config.kev_released_at and catalog.released_at and catalog.released_at < config.kev_released_at:
+    now = timezone.now()
+    if catalog.released_at and catalog.released_at > now + MAX_FUTURE_SKEW:
+        raise FeedError(f"The KEV catalog is dated in the future ({catalog.released_at:%Y-%m-%d %H:%M} UTC)")
+    # A stored date in the future can only be a mistake, and must not block every later catalog
+    stored = config.kev_released_at if config.kev_released_at and config.kev_released_at <= now else None
+    if stored and catalog.released_at and catalog.released_at < stored:
         raise FeedError(
             f"The KEV catalog ({catalog.released_at:%Y-%m-%d %H:%M} UTC) is older than the stored copy "
-            f"({config.kev_released_at:%Y-%m-%d %H:%M} UTC)"
+            f"({stored:%Y-%m-%d %H:%M} UTC)"
         )
-    now = timezone.now()
     feed_ids = {entry["cve_id"] for entry in catalog.entries}
     with transaction.atomic():
         before = set(KnownExploitedVulnerability.objects.values_list("cve_id", flat=True))
@@ -96,11 +105,14 @@ def apply_epss(scores, config, wanted):
     Store parsed EPSS scores for the CVE IDs in ``wanted``, drop scores no finding references any more,
     and record the run. Returns a summary.
     """
-    if config.epss_score_date and scores.score_date < config.epss_score_date:
-        raise FeedError(
-            f"The EPSS scores ({scores.score_date}) are older than the stored ones ({config.epss_score_date})"
-        )
     now = timezone.now()
+    today = now.date()
+    if scores.score_date > today + MAX_FUTURE_SKEW:
+        raise FeedError(f"The EPSS scores are dated in the future ({scores.score_date})")
+    # A stored date in the future can only be a mistake, and must not block every later file
+    stored_date = config.epss_score_date if config.epss_score_date and config.epss_score_date <= today else None
+    if stored_date and scores.score_date < stored_date:
+        raise FeedError(f"The EPSS scores ({scores.score_date}) are older than the stored ones ({stored_date})")
     with transaction.atomic():
         EpssScore.objects.bulk_create(
             [
@@ -119,7 +131,9 @@ def apply_epss(scores, config, wanted):
             update_fields=EPSS_FIELDS,
             batch_size=500,
         )
-        pruned, _ = EpssScore.objects.exclude(cve_id__in=wanted).delete()
+        # Findings may have gained CVE IDs (and a lookup stored their scores) since the download
+        # started, so decide what is unreferenced from the findings as they are now
+        pruned, _ = EpssScore.objects.exclude(cve_id__in=wanted | referenced_cves()).delete()
         stored = EpssScore.objects.count()
     _save_status(
         config,
@@ -183,10 +197,29 @@ def refresh_vulnerability_intel():
             errors.append(f"{label}: unexpected error ({exception.__class__.__name__}: {exception})")
 
     _save_status(config, last_run_at=timezone.now(), last_error="\n".join(errors))
+    realign_schedule()
     summary = "; ".join(results + errors)
     if errors and not results:
         raise RuntimeError(summary)
     return summary
+
+
+def realign_schedule():
+    """
+    Put the refresh schedule's next run back on the configured Run Time.
+
+    The scheduler sets the next run to "now plus the interval" each time it queues a refresh, so
+    without this every run would start a little later than the one before, and one late run (after
+    an outage, say) would move all the following ones.
+    """
+    # Imported here because the schedule module needs REFRESH_TASK from this one
+    from ghostwriter.vulnintel.schedule import realign_next_run  # pylint: disable=import-outside-toplevel
+
+    try:
+        realign_next_run()
+    except Exception:  # pylint: disable=broad-exception-caught
+        # A late next run is harmless; a refresh must not fail over it
+        logger.exception("Could not realign the vulnerability intelligence refresh schedule")
 
 
 def lookup_epss_scores(cve_ids):
@@ -207,7 +240,8 @@ def lookup_epss_scores(cve_ids):
     for start in range(0, len(missing), EPSS_API_BATCH):
         batch = missing[start : start + EPSS_API_BATCH]
         url = f"{config.epss_api_url}?{urlencode({'cve': ','.join(batch)})}"
-        found.update(parse_epss_api(download(url, config.request_timeout, config.max_download_bytes)))
+        answer = download(url, config.request_timeout, config.max_download_bytes)
+        found.update(parse_epss_api(answer, wanted=set(batch)))
 
     now = timezone.now()
     # ``ignore_conflicts`` keeps a score a concurrent refresh stored from the daily file

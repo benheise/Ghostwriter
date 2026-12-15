@@ -36,6 +36,31 @@ def first_run(now, run_at, step):
     return candidate
 
 
+def nearest_run(moment, run_at, step):
+    """Return the time on the grid (see ``first_run``) that is nearest to ``moment``."""
+    return first_run(moment - step / 2, run_at, step)
+
+
+def realign_next_run(config=None):
+    """
+    Move the refresh schedule's next run to the nearest configured Run Time, and return the schedule
+    (or None if there is none).
+    """
+    config = config or VulnIntelConfiguration.get_solo()
+    timing = FREQUENCIES.get(config.update_frequency)
+    if timing is None:
+        return None
+    with transaction.atomic():
+        schedule = Schedule.objects.select_for_update().filter(func=REFRESH_TASK).order_by("pk").first()
+        if schedule is None or schedule.next_run is None:
+            return schedule
+        aligned = nearest_run(schedule.next_run, config.run_at, timing[2])
+        if aligned != schedule.next_run:
+            schedule.next_run = aligned
+            schedule.save(update_fields=["next_run"])
+        return schedule
+
+
 def get_refresh_schedule():
     return Schedule.objects.filter(func=REFRESH_TASK).order_by("pk").first()
 

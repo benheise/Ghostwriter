@@ -8,7 +8,7 @@ import logging
 import re
 
 from bs4 import BeautifulSoup
-from dateutil.parser import parse as parse_datetime
+from dateutil.parser import parse as dateutil_parse
 from dateutil.parser._parser import ParserError
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -124,6 +124,28 @@ def compromised(targets):
             "Invalid list of targets passed into `compromised()` filter; must be the `{{ targets }}` object"
         ) from e
     return filtered_targets
+
+
+def parse_datetime(value):
+    """
+    Parse a date string, such as one of the dates in the report data.
+
+    Ghostwriter formats those dates with ``DATE_FORMAT`` before templates see them. An all-numeric
+    day-first format (``d/m/Y``, ``d.m.Y``) is ambiguous: ``03/11/2026`` is 3 November there, but
+    dateutil reads it month-first, as 11 March. So when the usual reading does not format back to
+    the string that was given and the day-first reading does, the day-first reading is the right one.
+    """
+    parsed = dateutil_parse(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if dateformat(parsed, settings.DATE_FORMAT) != text:
+            try:
+                day_first = dateutil_parse(text, dayfirst=True)
+            except (ParserError, OverflowError):
+                return parsed
+            if dateformat(day_first, settings.DATE_FORMAT) == text:
+                return day_first
+    return parsed
 
 
 def add_days(date, days):

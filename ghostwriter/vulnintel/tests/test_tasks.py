@@ -1,11 +1,15 @@
 """Tests for the jobs that refresh the KEV catalog and EPSS scores."""
 
 # Standard Libraries
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from unittest import mock
 
 # Django Imports
 from django.test import TestCase
+from django.utils import timezone as django_timezone
+
+# 3rd Party Libraries
+from django_q.models import Schedule
 
 # Ghostwriter Libraries
 from ghostwriter.factories import FindingFactory, ReportFindingLinkFactory
@@ -13,6 +17,8 @@ from ghostwriter.vulnintel import feeds
 from ghostwriter.vulnintel.feeds import FeedError
 from ghostwriter.vulnintel.models import EpssScore, KnownExploitedVulnerability, VulnIntelConfiguration
 from ghostwriter.vulnintel.tasks import (
+    REFRESH_TASK,
+    apply_epss,
     lookup_epss_scores,
     referenced_cves,
     refresh_epss,
@@ -87,6 +93,27 @@ class RefreshKevTests(TestCase):
             )
         self.assertFalse(KnownExploitedVulnerability.objects.filter(cve_id="CVE-2023-4966").exists())
 
+    def test_refuses_a_catalog_dated_in_the_future(self):
+        config = configure(enable_kev=True)
+        future = (django_timezone.now() + timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self.assertRaisesMessage(FeedError, "dated in the future"):
+            refresh_kev(
+                config, kev_document([kev_entry("CVE-2021-44228"), kev_entry("CVE-2014-0160")], released=future)
+            )
+        self.assertFalse(KnownExploitedVulnerability.objects.exists())
+        config.refresh_from_db()
+        self.assertIsNone(config.kev_released_at)
+
+    def test_a_stored_future_date_does_not_block_later_catalogs(self):
+        # A date stored before future dates were refused, or set by hand
+        config = configure(enable_kev=True)
+        VulnIntelConfiguration.objects.update(kev_released_at=django_timezone.now() + timedelta(days=3650))
+        config.refresh_from_db()
+        refresh_kev(config, kev_document([kev_entry("CVE-2021-44228"), kev_entry("CVE-2014-0160")]))
+        config.refresh_from_db()
+        self.assertEqual(config.kev_released_at.date(), date(2026, 11, 20))
+        self.assertEqual(KnownExploitedVulnerability.objects.count(), 2)
+
     def test_bad_download_keeps_stored_data(self):
         config = configure(enable_kev=True)
         refresh_kev(config, kev_document([kev_entry("CVE-2021-44228"), kev_entry("CVE-2014-0160")]))
@@ -143,6 +170,31 @@ class RefreshEpssTests(TestCase):
         with self.assertRaisesMessage(FeedError, "older than the stored ones"):
             refresh_epss(config, epss_document([(c, "0.1", "0.1") for c, _, _ in self.rows], score_date="2026-11-01"))
         self.assertEqual(EpssScore.objects.get(cve_id="CVE-2021-44228").epss, 0.99999)
+
+    def test_refuses_scores_dated_in_the_future(self):
+        config = configure(enable_epss=True)
+        future = (django_timezone.now().date() + timedelta(days=3)).isoformat()
+        with self.assertRaisesMessage(FeedError, "dated in the future"):
+            refresh_epss(config, epss_document(self.rows, score_date=future))
+        self.assertFalse(EpssScore.objects.exists())
+
+    def test_a_stored_future_date_does_not_block_later_scores(self):
+        config = configure(enable_epss=True)
+        VulnIntelConfiguration.objects.update(epss_score_date=django_timezone.now().date() + timedelta(days=3650))
+        config.refresh_from_db()
+        refresh_epss(config, epss_document(self.rows))
+        config.refresh_from_db()
+        self.assertEqual(config.epss_score_date, date(2026, 11, 22))
+
+    def test_keeps_a_score_looked_up_while_the_file_was_downloading(self):
+        # The finding gained a CVE ID, and a lookup stored its score, after the refresh had
+        # already listed the CVE IDs to keep
+        config = configure(enable_epss=True)
+        wanted = referenced_cves()
+        FindingFactory(cves=["CVE-2023-4966"])
+        EpssScore.objects.create(cve_id="CVE-2023-4966", epss="0.7", percentile="0.9", score_date=date(2026, 11, 22))
+        apply_epss(feeds.parse_epss(epss_document(self.rows), wanted=wanted), config, wanted)
+        self.assertTrue(EpssScore.objects.filter(cve_id="CVE-2023-4966").exists())
 
     @mock.patch(DOWNLOAD)
     def test_skips_download_when_no_cves_are_referenced(self, download):
@@ -216,6 +268,68 @@ class RefreshVulnerabilityIntelTests(TestCase):
         self.assertEqual(VulnIntelConfiguration.objects.get().request_timeout, 120)
 
 
+@mock.patch.object(feeds, "MIN_KEV_ENTRIES", 2)
+class ScheduleRealignmentTests(TestCase):
+    """The scheduler sets the next run to "now plus the interval"; each refresh puts it back on the Run Time."""
+
+    def next_run_after_refresh(self, frequency, scheduler_next_run):
+        configure(enable_kev=True, update_frequency=frequency, run_at=time(14, 0))
+        Schedule.objects.filter(func=REFRESH_TASK).update(next_run=scheduler_next_run)
+        with mock.patch(DOWNLOAD) as download:
+            download.return_value = kev_document([kev_entry("CVE-2021-44228"), kev_entry("CVE-2014-0160")])
+            refresh_vulnerability_intel()
+        return Schedule.objects.get(func=REFRESH_TASK).next_run
+
+    def test_daily_drift_is_removed(self):
+        drifted = datetime(2026, 12, 2, 14, 0, 47, tzinfo=timezone.utc)
+        self.assertEqual(
+            self.next_run_after_refresh(VulnIntelConfiguration.FREQUENCY_DAILY, drifted),
+            datetime(2026, 12, 2, 14, 0, tzinfo=timezone.utc),
+        )
+
+    def test_a_late_run_does_not_move_the_following_ones(self):
+        # The worker was down at 14:00 and the refresh ran at 22:10, so the scheduler chose 22:10 tomorrow
+        late = datetime(2026, 12, 4, 22, 10, 17, tzinfo=timezone.utc)
+        self.assertEqual(
+            self.next_run_after_refresh(VulnIntelConfiguration.FREQUENCY_DAILY, late),
+            datetime(2026, 12, 4, 14, 0, tzinfo=timezone.utc),
+        )
+
+    def test_six_hourly_runs_stay_on_the_grid(self):
+        drifted = datetime(2026, 12, 2, 8, 1, 47, tzinfo=timezone.utc)
+        self.assertEqual(
+            self.next_run_after_refresh(VulnIntelConfiguration.FREQUENCY_6_HOURS, drifted),
+            datetime(2026, 12, 2, 8, 0, tzinfo=timezone.utc),
+        )
+
+    def test_weekly_runs_keep_their_time_of_day(self):
+        drifted = datetime(2026, 12, 9, 14, 0, 47, tzinfo=timezone.utc)
+        self.assertEqual(
+            self.next_run_after_refresh(VulnIntelConfiguration.FREQUENCY_WEEKLY, drifted),
+            datetime(2026, 12, 9, 14, 0, tzinfo=timezone.utc),
+        )
+
+    def test_a_run_on_time_is_left_alone(self):
+        on_time = datetime(2026, 12, 2, 14, 0, tzinfo=timezone.utc)
+        self.assertEqual(self.next_run_after_refresh(VulnIntelConfiguration.FREQUENCY_DAILY, on_time), on_time)
+
+    def test_no_schedule_is_not_an_error(self):
+        configure(enable_kev=True, update_frequency=VulnIntelConfiguration.FREQUENCY_DISABLED)
+        self.assertFalse(Schedule.objects.filter(func=REFRESH_TASK).exists())
+        with mock.patch(DOWNLOAD) as download:
+            download.return_value = kev_document([kev_entry("CVE-2021-44228"), kev_entry("CVE-2014-0160")])
+            self.assertIn("2 entries", refresh_vulnerability_intel())
+        self.assertFalse(Schedule.objects.filter(func=REFRESH_TASK).exists())
+
+    def test_a_realignment_failure_does_not_fail_the_refresh(self):
+        configure(enable_kev=True)
+        with mock.patch(DOWNLOAD) as download, mock.patch(
+            "ghostwriter.vulnintel.schedule.realign_next_run", side_effect=RuntimeError("locked")
+        ):
+            download.return_value = kev_document([kev_entry("CVE-2021-44228"), kev_entry("CVE-2014-0160")])
+            self.assertIn("2 entries", refresh_vulnerability_intel())
+
+
 class LookupEpssScoresTests(TestCase):
     @mock.patch(DOWNLOAD)
     def test_does_nothing_when_disabled(self, download):
@@ -236,6 +350,15 @@ class LookupEpssScoresTests(TestCase):
         self.assertNotIn("CVE-2014-0160", url)
         self.assertEqual(EpssScore.objects.get(cve_id="CVE-2014-0160").epss, 0.5)
         self.assertEqual(EpssScore.objects.get(cve_id="CVE-2021-44228").score_date, date(2026, 11, 22))
+
+    @mock.patch(DOWNLOAD)
+    def test_stores_only_the_cves_it_asked_for(self, download):
+        configure(enable_epss=True)
+        download.return_value = epss_api_document(
+            [("CVE-2021-44228", "0.9", "0.9", "2026-11-22"), ("CVE-1999-0001", "0.5", "0.5", "2026-11-22")]
+        )
+        self.assertEqual(lookup_epss_scores(["CVE-2021-44228"]), "EPSS lookup: 1 of 1 CVE IDs scored")
+        self.assertEqual(list(EpssScore.objects.values_list("cve_id", flat=True)), ["CVE-2021-44228"])
 
     @mock.patch("ghostwriter.vulnintel.tasks.EPSS_API_BATCH", 2)
     @mock.patch(DOWNLOAD)

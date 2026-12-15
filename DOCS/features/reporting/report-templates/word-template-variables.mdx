@@ -218,7 +218,7 @@ And a summary sentence, with the date the scores were current:
 {{ totals.findings_kev }} of {{ totals.findings }} findings involve known exploited vulnerabilities. EPSS scores as of {{ vuln_intel.epss_score_date }}.
 ```
 
-Dates in the server's display format can't be compared reliably as text; compare the `_iso` versions instead, for example `{% if finding.kev_due_date_iso and finding.kev_due_date_iso < report_date|format_datetime("Y-m-d") %}Overdue{% endif %}`.
+Dates in the server's display format can't be compared reliably as text; compare the `_iso` versions instead, for example `{% if finding.kev_due_date_iso and finding.kev_due_date_iso < report_date|format_datetime("Y-m-d") %}Overdue{% endif %}`. The `format_datetime` and `add_days` filters read dates in the server's own `DATE_FORMAT` correctly, including day-first numeric formats such as `d/m/Y`, so `report_date|format_datetime("Y-m-d")` is the report date whatever the format.
 
 FIRST asks that reports showing EPSS scores credit it (first.org/epss). The template linter knows all of these names, so templates that use them lint cleanly.
 

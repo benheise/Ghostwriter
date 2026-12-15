@@ -104,7 +104,8 @@ class VulnIntelConfiguration(SingletonModel):
         "Request Timeout (Seconds)",
         default=60,
         validators=[MinValueValidator(5), MaxValueValidator(600)],
-        help_text="Give up on a download that takes longer than this",
+        help_text="Give up on a connection or a read that takes longer than this, "
+        "and on a whole download that takes five times as long",
     )
     epss_threshold = models.FloatField(
         "EPSS Threshold",

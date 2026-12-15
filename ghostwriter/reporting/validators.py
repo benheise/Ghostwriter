@@ -22,15 +22,26 @@ def validate_evidence_extension(value):
     return FileExtensionValidator(allowed_extensions=EVIDENCE_ALLOWED_EXTENSIONS)(value)
 
 
-# CVE identifiers: the year, then a sequence number of at least four digits (CVE-2021-44228)
-CVE_ID_PATTERN = re.compile(r"^CVE-\d{4}-\d{4,}$")
-CVE_ID_SEARCH = re.compile(r"\bCVE-\d{4}-\d{4,}\b", re.IGNORECASE)
+# CVE identifiers: the year, then a sequence number of four to nineteen digits (CVE-2021-44228).
+# ASCII digits only (``\d`` would also match full-width and other Unicode digits, which never match
+# a KEV entry or an EPSS score), and a bounded length, so an ID always fits the 32-character columns
+# that store it and can always be sorted as a number.
+CVE_ID_MAX_DIGITS = 19
+CVE_ID_PATTERN = re.compile(r"^CVE-[0-9]{4}-[0-9]{4,%d}\Z" % CVE_ID_MAX_DIGITS)
+CVE_ID_SEARCH = re.compile(r"\bCVE-[0-9]{4}-[0-9]{4,%d}\b" % CVE_ID_MAX_DIGITS, re.IGNORECASE)
 CVE_ID_SEPARATORS = re.compile(r"[\s,;]+")
+# What a search for part of a CVE ID can contain; anything else cannot match one
+CVE_ID_FRAGMENT = re.compile(r"^[CVEcve0-9-]+\Z")
 
 
 def _cve_sort_key(cve_id):
     _, year, number = cve_id.split("-")
     return int(year), int(number)
+
+
+def is_cve_fragment(text):
+    """Return True if ``text`` could be part of a CVE identifier, such as ``2021-44`` or ``cve-2021``."""
+    return bool(CVE_ID_FRAGMENT.match(text or ""))
 
 
 def normalize_cves(value):

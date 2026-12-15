@@ -17,11 +17,13 @@ from ghostwriter.reporting.models import Finding, ReportFindingLink
 from ghostwriter.reporting.validators import clean_cves
 from ghostwriter.vulnintel.models import EpssScore, VulnIntelConfiguration
 from ghostwriter.vulnintel.schedule import sync_schedule
-from ghostwriter.vulnintel.tasks import LOOKUP_TASK
+from ghostwriter.vulnintel.tasks import LOOKUP_TASK, TASK_TIMEOUT
 
 logger = logging.getLogger(__name__)
 
-# Saving a finding several times (as the collaborative editor does) queues one lookup per CVE ID
+# Saving a finding several times in a row queues one lookup per CVE ID. Saves made by Django send
+# ``post_save``; saves made through GraphQL (the collaborative editor) arrive as a Hasura event
+# (see ``views.GraphqlFindingCvesChangeEvent``).
 LOOKUP_CACHE_PREFIX = "vulnintel:epss-lookup:"
 LOOKUP_DEDUP_SECONDS = 600
 
@@ -34,9 +36,9 @@ def sync_refresh_schedule(sender, instance, raw=False, update_fields=None, **kwa
     sync_schedule(instance)
 
 
-def queue_epss_lookup(instance):
-    """Queue an EPSS API lookup for CVE IDs on a saved finding that have no stored score yet."""
-    cves = clean_cves(instance.cves)
+def queue_epss_lookup(cves):
+    """Queue an EPSS API lookup for those of a saved finding's CVE IDs that have no stored score yet."""
+    cves = clean_cves(cves)
     if not cves:
         return
     config = VulnIntelConfiguration.get_solo()
@@ -54,7 +56,7 @@ def queue_epss_lookup(instance):
         if not fresh:
             return
         try:
-            async_task(LOOKUP_TASK, fresh)
+            async_task(LOOKUP_TASK, fresh, q_options={"timeout": TASK_TIMEOUT})
         except Exception:  # pylint: disable=broad-exception-caught
             # The next scheduled refresh covers these CVE IDs; never fail the finding's save
             cache.delete_many([f"{LOOKUP_CACHE_PREFIX}{cve_id}" for cve_id in fresh])
@@ -66,10 +68,10 @@ def queue_epss_lookup(instance):
 @receiver(post_save, sender=Finding)
 def lookup_finding_cves(sender, instance, raw=False, **kwargs):
     if not raw:
-        queue_epss_lookup(instance)
+        queue_epss_lookup(instance.cves)
 
 
 @receiver(post_save, sender=ReportFindingLink)
 def lookup_report_finding_cves(sender, instance, raw=False, **kwargs):
     if not raw:
-        queue_epss_lookup(instance)
+        queue_epss_lookup(instance.cves)

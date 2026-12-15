@@ -29,6 +29,7 @@ from ghostwriter.reporting.resources import FindingResource
 from ghostwriter.reporting.validators import (
     clean_cves,
     find_cves,
+    is_cve_fragment,
     normalize_cves,
     validate_cve_list,
 )
@@ -73,6 +74,35 @@ class CveValidatorTests(TestCase):
         )
         self.assertEqual(clean_cves({"cve": "CVE-2021-44228"}), [])
         self.assertEqual(clean_cves(None), [])
+
+    def test_oversized_sequence_numbers_are_not_cve_ids(self):
+        # Python refuses to convert more than 4,300 digits to a number, which used to raise
+        # from the sort and break every page and export that read the finding
+        huge = "CVE-2021-" + "9" * 5000
+        self.assertEqual(clean_cves([huge, "CVE-2021-44228"]), ["CVE-2021-44228"])
+        self.assertEqual(clean_cves(huge), [])
+        self.assertEqual(find_cves(f"see {huge} and CVE-2014-0160"), ["CVE-2014-0160"])
+        with self.assertRaises(ValueError):
+            normalize_cves([huge])
+        with self.assertRaises(ValidationError):
+            validate_cve_list([huge])
+        # Nineteen digits is the most a 32-character column holds; one more is refused
+        longest = "CVE-2021-" + "9" * 19
+        self.assertEqual(clean_cves([longest, "CVE-2021-" + "9" * 20]), [longest])
+        self.assertLessEqual(len(longest), 32)
+
+    def test_only_ascii_digits_are_accepted(self):
+        for value in ("CVE-２０２１-４４２２８", "CVE-٢٠٢١-٤٤٢٢٨"):
+            self.assertEqual(clean_cves([value]), [])
+            self.assertEqual(find_cves(value), [])
+            with self.assertRaises(ValueError):
+                normalize_cves(value)
+
+    def test_is_cve_fragment(self):
+        for value in ("cve", "CVE-2021", "2021-4422", "44228", "-"):
+            self.assertTrue(is_cve_fragment(value), value)
+        for value in ("[", "]", '"', ", ", "CVE 2021", "log4j", "", None, "2021\n"):
+            self.assertFalse(is_cve_fragment(value), value)
 
     def test_find_cves_in_text(self):
         text = (
@@ -244,6 +274,28 @@ class CveFilterTests(TestCase):
 
     def test_several_identifiers_match_any(self):
         self.assertEqual(self._search("CVE-2021-44228, CVE-2014-0160"), {self.log4shell, self.heartbleed})
+
+    def test_json_punctuation_matches_nothing(self):
+        # The list is stored as JSON; "[" or a quote must not match the stored text
+        for value in ("[", "]", '"', "[]", '["CVE', "log4j"):
+            self.assertEqual(self._search(value), set(), value)
+        self.assertEqual(self._search("[ CVE-2014-0160"), {self.heartbleed})
+        self.assertEqual(self._search("  "), {self.log4shell, self.near_miss, self.heartbleed, self.none})
+
+    def test_library_search_only_looks_in_cves_for_cve_like_terms(self):
+        user = MgrFactory(password=PASSWORD)
+        client = Client()
+        self.assertTrue(client.login(username=user.username, password=PASSWORD))
+
+        def search(term):
+            response = client.get(reverse("reporting:findings"), {"finding": term})
+            self.assertEqual(response.status_code, 200)
+            return set(response.context["filter"].qs)
+
+        self.assertEqual(search("2021-4422"), {self.log4shell, self.near_miss})
+        self.assertEqual(search("cve-2014"), {self.heartbleed})
+        for term in ("[", "]", '"'):
+            self.assertEqual(search(term), set(), term)
 
     def test_report_findings_can_be_filtered(self):
         rfl = ReportFindingLinkFactory(cves=["CVE-2023-4966"])

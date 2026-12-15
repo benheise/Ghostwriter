@@ -32,6 +32,32 @@ test("cleanCves keeps valid identifiers, sorted by year and number", () => {
     expect(cleanCves({ cve: "CVE-2021-44228" })).toEqual([]);
 });
 
+test("oversized and non-ASCII identifiers are dropped, as the server drops them", () => {
+    const longest = "CVE-2021-" + "9".repeat(19);
+    expect(CVE_ID_PATTERN.test(longest)).toBe(true);
+    expect(CVE_ID_PATTERN.test("CVE-2021-" + "9".repeat(20))).toBe(false);
+    expect(CVE_ID_PATTERN.test("CVE-２０２１-４４２２８")).toBe(false);
+    expect(
+        cleanCves(["CVE-2021-" + "9".repeat(5000), "CVE-２０２１-４４２２８", "CVE-2021-44228"])
+    ).toEqual(["CVE-2021-44228"]);
+});
+
+test("sequence numbers too large for a JavaScript number still sort by value", () => {
+    expect(
+        cleanCves([
+            "CVE-2021-9007199254740993",
+            "CVE-2021-9007199254740992",
+            "CVE-2021-0010000",
+            "CVE-2021-9999",
+        ])
+    ).toEqual([
+        "CVE-2021-9999",
+        "CVE-2021-0010000",
+        "CVE-2021-9007199254740992",
+        "CVE-2021-9007199254740993",
+    ]);
+});
+
 test("typed identifiers split on commas, semicolons, and whitespace", () => {
     const delimiters = new RegExp(CVE_ID_DELIMITERS);
     expect(
