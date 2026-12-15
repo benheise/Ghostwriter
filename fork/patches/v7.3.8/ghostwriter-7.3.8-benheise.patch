@@ -1,8 +1,8 @@
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 3a93c238..41ccb0ef 100644
+index 3a93c238cfbb3db32f1e238442b51b2ca16f3549..a4373113831dda58dfb4190ab39bcae836a2ec4e 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
+@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
  
  ## [Unreleased]
  
@@ -30,6 +30,13 @@ index 3a93c238..41ccb0ef 100644
 +
 +### Fixed
 +
++* Fixed a CVE ID with an oversized sequence number breaking the findings library, the report page, report generation, and the EPSS refresh; CVE IDs are now limited to ASCII digits and sequence numbers of four to nineteen digits, in the editor and on the server
++* Fixed CVE IDs saved in the collaborative editor or through GraphQL never getting their EPSS lookup; Hasura now reports those changes to Ghostwriter with two event triggers
++* Fixed the vulnerability intelligence refresh drifting off its configured Run Time, and staying shifted after one late run
++* Fixed one feed with a future date blocking every later refresh; such feeds are now rejected, and a stored future date no longer counts
++* Hardened vulnerability intelligence downloads: redirects are followed only to HTTPS, a whole download has a time limit, the decompressed size is capped as data is unpacked, malformed files fail with a clear message, an EPSS lookup stores only the CVE IDs it asked for, a refresh no longer removes a score looked up while it was downloading, and messages leave out credentials in feed addresses
++* Fixed the `format_datetime` and `add_days` filters reading dates in a day-first numeric `DATE_FORMAT` (such as `d/m/Y`) month-first, so `report_date|format_datetime("Y-m-d")` on 3 November gave 11 March
++* Fixed searching the findings library for `[`, `]`, or a quote matching every finding through the stored CVE ID list
 +* Fixed the severity under each finding in the default Word template being blank; the template now prints `severity_rt` with the `{{r ... }}` rich-text tag
 +* Fixed the default report and project download filenames omitting the project type; they referred to `project.project_type`, which is not in the report context, and now use `project.type` (a migration updates saved filenames that use the old variable)
 +* Fixed template footnote styles never being applied when a Word template names them `footnote text` and `footnote reference`, and report generation failing when a template names the paragraph style `Footnote Text`; the template linter now also describes Footnote Text as a paragraph style
@@ -39,7 +46,7 @@ index 3a93c238..41ccb0ef 100644
  
  ### Changed
 diff --git a/DOCS/configuring-global-settings/configuring-global-report-options.mdx b/DOCS/configuring-global-settings/configuring-global-report-options.mdx
-index d077f6e3..644668e1 100644
+index d077f6e34f2589abbf6641e87df2dc02845877ab..644668e1c1afd813b2303d3daf0b312c3f2ca2a7 100644
 --- a/DOCS/configuring-global-settings/configuring-global-report-options.mdx
 +++ b/DOCS/configuring-global-settings/configuring-global-report-options.mdx
 @@ -39,19 +39,21 @@ The filenames can be generic or include placeholders to create dynamic filenames
@@ -74,10 +81,10 @@ index d077f6e3..644668e1 100644
  
 diff --git a/DOCS/configuring-global-settings/configuring-vulnerability-intelligence.mdx b/DOCS/configuring-global-settings/configuring-vulnerability-intelligence.mdx
 new file mode 100644
-index 00000000..d7ed6b37
+index 0000000000000000000000000000000000000000..2213b0b7b328317e59e4a7a9a3479fdb8beb718e
 --- /dev/null
 +++ b/DOCS/configuring-global-settings/configuring-vulnerability-intelligence.mdx
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,71 @@
 +---
 +title: "Configuring Vulnerability Intelligence"
 +description: "Keeping a local copy of the CISA KEV catalog and FIRST EPSS scores"
@@ -109,13 +116,19 @@ index 00000000..d7ed6b37
 +
 +Use **Refresh Now** at the top of the page to queue a refresh immediately. The **Status** section shows when each source last updated, the KEV catalog version, the EPSS score date and model version, how many entries are stored, and the errors from the last run.
 +
-+When EPSS is enabled and a finding gains a CVE ID that has no score yet, Ghostwriter asks FIRST's EPSS API for just that CVE in the background, so the score appears without waiting for the next refresh. Refreshes always use FIRST's daily file rather than the API, as FIRST asks.
++When EPSS is enabled and a finding gains a CVE ID that has no score yet, Ghostwriter asks FIRST's EPSS API for just that CVE in the background, so the score appears without waiting for the next refresh. This covers CVE IDs saved in the collaborative editor or through the GraphQL API (Hasura reports those changes to Ghostwriter with the `ChangeFindingCves` and `ChangeReportFindingCves` event triggers) as well as imports and the admin panel. Only the CVE IDs that were asked for are stored. Refreshes always use FIRST's daily file rather than the API, as FIRST asks.
++
++Each refresh also puts the next one back on the **Run Time**, so refreshes don't drift later over time, and a refresh that ran late (after an outage, say) doesn't move the ones that follow.
 +
 +## How Refreshes Protect Your Data
 +
 +A refresh never replaces good data with bad data:
 +
-+* Downloads use HTTPS with certificate verification, honour the server's proxy settings, and stop at the **Request Timeout** and **Maximum Download Size** limits. The size limit also applies to the decompressed EPSS file.
++* Downloads use HTTPS with certificate verification and honour the server's proxy settings. Redirects are followed only to other HTTPS addresses, at most five times.
++* The **Request Timeout** bounds each connection attempt and each read, and a whole download is abandoned after five times as long, so a server that sends data very slowly cannot hold a worker. Queued refreshes and lookups are stopped after 15 minutes.
++* The **Maximum Download Size** applies to what the server sends and again to the decompressed data, which is checked as it is unpacked, so a small file that expands enormously is refused before it uses the memory.
++* A KEV catalog or EPSS file dated more than a day in the future is rejected, so a mistaken date can't block every later refresh.
++* Error messages, the **Last Errors** status and task results name a feed's address without any user name, password or query string it carries.
 +* A catalog with fewer than 1,000 usable entries, or a scores file with fewer than 100,000 rows, is treated as truncated and rejected.
 +* A KEV catalog released before the stored one, or EPSS scores dated before the stored ones, are rejected.
 +* Each source runs separately. If one fails, the other still updates, and the failure appears under **Last Errors**.
@@ -144,7 +157,7 @@ index 00000000..d7ed6b37
 +
 +KEV data is published by CISA. EPSS is free to use, and FIRST asks that you credit it (first.org/epss) wherever you show the scores.
 diff --git a/DOCS/docs.json b/DOCS/docs.json
-index 2ea735d3..8afa938a 100644
+index 2ea735d3c4c74cce87eb44186fc6f880d9c8bf7f..8afa938a114427223e57ccf8aeb8857c1493244d 100644
 --- a/DOCS/docs.json
 +++ b/DOCS/docs.json
 @@ -186,7 +186,8 @@
@@ -158,7 +171,7 @@ index 2ea735d3..8afa938a 100644
            },
            {
 diff --git a/DOCS/features/findings-library/populating-the-findings-library.mdx b/DOCS/features/findings-library/populating-the-findings-library.mdx
-index b10e0684..773a8a25 100644
+index b10e0684a76b00e7ef2cab00f10281552af46bee..773a8a25df6414bf861557e1590c349dda06c23a 100644
 --- a/DOCS/features/findings-library/populating-the-findings-library.mdx
 +++ b/DOCS/features/findings-library/populating-the-findings-library.mdx
 @@ -12,6 +12,8 @@ To add just one finding to the library, click the **Findings Library** tab on th
@@ -198,7 +211,7 @@ index b10e0684..773a8a25 100644
 +The command adds every CVE ID a finding's text mentions, including CVE IDs cited only as examples. A finding about vulnerable VPN appliances may name a dozen well-known CVEs that a given client doesn't have, and once they are in **CVE IDs**, reports show their KEV status and EPSS scores as if they were present. Run with `--dry-run --verbosity 2` first, and skip libraries whose findings cite example CVEs, such as Sibylline's class findings, which set **CVE IDs** themselves.
 +</Warning>
 diff --git a/DOCS/features/reporting/report-templates/word-template-variables.mdx b/DOCS/features/reporting/report-templates/word-template-variables.mdx
-index 5fc10202..8acb9133 100644
+index 5fc10202f88d3f17d6d3c4d010f8820e27984196..b454b4253e77af68d7afb86a948cce8f4f20597e 100644
 --- a/DOCS/features/reporting/report-templates/word-template-variables.mdx
 +++ b/DOCS/features/reporting/report-templates/word-template-variables.mdx
 @@ -177,6 +177,51 @@ That template renders as:
@@ -246,7 +259,7 @@ index 5fc10202..8acb9133 100644
 +{{ totals.findings_kev }} of {{ totals.findings }} findings involve known exploited vulnerabilities. EPSS scores as of {{ vuln_intel.epss_score_date }}.
 +```
 +
-+Dates in the server's display format can't be compared reliably as text; compare the `_iso` versions instead, for example `{% if finding.kev_due_date_iso and finding.kev_due_date_iso < report_date|format_datetime("Y-m-d") %}Overdue{% endif %}`.
++Dates in the server's display format can't be compared reliably as text; compare the `_iso` versions instead, for example `{% if finding.kev_due_date_iso and finding.kev_due_date_iso < report_date|format_datetime("Y-m-d") %}Overdue{% endif %}`. The `format_datetime` and `add_days` filters read dates in the server's own `DATE_FORMAT` correctly, including day-first numeric formats such as `d/m/Y`, so `report_date|format_datetime("Y-m-d")` is the report date whatever the format.
 +
 +FIRST asks that reports showing EPSS scores credit it (first.org/epss). The template linter knows all of these names, so templates that use them lint cleanly.
 +
@@ -1841,7 +1854,7 @@ zx%ao}KQrpTLKhtZ^S-*r`q$O}y7)iS%D*BG1M(xu{2z>e=4XFJ1SSNgeM9vhj6XAc
 Z03f>Z`vS&bLEx(RkO#<kln?*_{tqxsD0~0_
 
 diff --git a/config/settings/base.py b/config/settings/base.py
-index 3a13d73b..2466bda9 100644
+index 3a13d73bf18a53ad55c8564aaa4a08fdcca472e2..2466bda94549cc1bef81ecc3b63f6d49c570b513 100644
 --- a/config/settings/base.py
 +++ b/config/settings/base.py
 @@ -125,6 +125,7 @@ LOCAL_APPS = [
@@ -1876,9 +1889,33 @@ index 3a13d73b..2466bda9 100644
  }
  
  # Hooks have their own execution path in Django Q and must be independently
+diff --git a/ghostwriter/api/urls.py b/ghostwriter/api/urls.py
+index 1362ba28549876a1e990572f10968f86a27529e7..15bd5c6704df9bb6dd15e47eba960abac9060b34 100644
+--- a/ghostwriter/api/urls.py
++++ b/ghostwriter/api/urls.py
+@@ -55,6 +55,7 @@ from ghostwriter.api.views import (
+     SetTags,
+     detect_passive_voice,
+ )
++from ghostwriter.vulnintel.views import GraphqlFindingCvesChangeEvent
+ 
+ app_name = "api"
+ 
+@@ -143,6 +144,11 @@ urlpatterns = [
+         csrf_exempt(GraphqlEvidenceUpdateEvent.as_view()),
+         name="graphql_evidence_update_event",
+     ),
++    path(
++        "event/finding/cves",
++        csrf_exempt(GraphqlFindingCvesChangeEvent.as_view()),
++        name="graphql_finding_cves_change_event",
++    ),
+     path("ajax/token/revoke/<int:pk>", ApiKeyRevoke.as_view(), name="ajax_revoke_token"),
+     path(
+         "ajax/token/details/<int:pk>",
 diff --git a/ghostwriter/commandcenter/migrations/0055_reportconfiguration_filename_project_type.py b/ghostwriter/commandcenter/migrations/0055_reportconfiguration_filename_project_type.py
 new file mode 100644
-index 00000000..8a568d25
+index 0000000000000000000000000000000000000000..8a568d25e4c883749a3633723bf150c5c3f4684a
 --- /dev/null
 +++ b/ghostwriter/commandcenter/migrations/0055_reportconfiguration_filename_project_type.py
 @@ -0,0 +1,55 @@
@@ -1938,7 +1975,7 @@ index 00000000..8a568d25
 +        migrations.RunPython(replace_project_type, migrations.RunPython.noop),
 +    ]
 diff --git a/ghostwriter/commandcenter/models.py b/ghostwriter/commandcenter/models.py
-index e415fcfd..8349759e 100644
+index e415fcfd3794efeb7297565bee33f8ed4420b871..8349759e80cf3a08fa41a0019400de5e56dd3977 100644
 --- a/ghostwriter/commandcenter/models.py
 +++ b/ghostwriter/commandcenter/models.py
 @@ -235,13 +235,13 @@ class ReportConfiguration(SingletonModel):
@@ -1958,7 +1995,7 @@ index e415fcfd..8349759e 100644
      )
      title_case_captions = models.BooleanField(
 diff --git a/ghostwriter/commandcenter/tests/test_migrations.py b/ghostwriter/commandcenter/tests/test_migrations.py
-index a6a10cd5..bdc71780 100644
+index a6a10cd516cc389711fb22e350065c8eaeb3c29e..bdc717803c4eda965cd4173c8ad858ca14abb556 100644
 --- a/ghostwriter/commandcenter/tests/test_migrations.py
 +++ b/ghostwriter/commandcenter/tests/test_migrations.py
 @@ -82,3 +82,55 @@ class ExtraFieldSpecPositionMigrationTests(TransactionTestCase):
@@ -2018,7 +2055,7 @@ index a6a10cd5..bdc71780 100644
 +            self.new_default,
 +        )
 diff --git a/ghostwriter/factories.py b/ghostwriter/factories.py
-index e9085a22..816d4374 100644
+index e9085a2287baacf261589770df639240684e6d8a..816d4374b6e33df167320544ef3bbb067a9f612e 100644
 --- a/ghostwriter/factories.py
 +++ b/ghostwriter/factories.py
 @@ -913,8 +913,8 @@ class ReportConfigurationFactory(factory.django.DjangoModelFactory):
@@ -2033,7 +2070,7 @@ index e9085a22..816d4374 100644
      title_case_exceptions = str(Faker("csv"))[:255]
      target_delivery_date = Faker("pyint")
 diff --git a/ghostwriter/modules/custom_serializers.py b/ghostwriter/modules/custom_serializers.py
-index 6ab25472..657d0b44 100644
+index 6ab25472fc9c528937793c8ffb1af021d3a50dbd..657d0b4423be8f65adf0469a5d5433b466b32239 100644
 --- a/ghostwriter/modules/custom_serializers.py
 +++ b/ghostwriter/modules/custom_serializers.py
 @@ -38,6 +38,8 @@ from ghostwriter.reporting.models import (
@@ -2093,7 +2130,7 @@ index 6ab25472..657d0b44 100644
  
  
 diff --git a/ghostwriter/modules/linting_utils.py b/ghostwriter/modules/linting_utils.py
-index ec40569f..99cf8c78 100644
+index ec40569fba5d38ccef69c031938fdfadc454796d..99cf8c78c9641e57bb811558a9765561620b9f2e 100644
 --- a/ghostwriter/modules/linting_utils.py
 +++ b/ghostwriter/modules/linting_utils.py
 @@ -1,5 +1,13 @@
@@ -2128,7 +2165,7 @@ index ec40569f..99cf8c78 100644
 +LINTER_CONTEXT["vuln_intel"] = copy.deepcopy(VULN_INTEL_SAMPLE_REPORT)
 +LINTER_CONTEXT["totals"].update(VULN_INTEL_SAMPLE_TOTALS)
 diff --git a/ghostwriter/modules/reportwriter/base/docx.py b/ghostwriter/modules/reportwriter/base/docx.py
-index 81dd4d7a..dfa8081d 100644
+index 81dd4d7a338d8f9943373ad8278150cbf95b24a1..dfa8081dfb6dde102e24119ec5da252a5350bdab 100644
 --- a/ghostwriter/modules/reportwriter/base/docx.py
 +++ b/ghostwriter/modules/reportwriter/base/docx.py
 @@ -476,7 +476,7 @@ class ExportDocxBase(ExportBase):
@@ -2140,8 +2177,50 @@ index 81dd4d7a..dfa8081d 100644
                              )
                      if style == "footnote reference":
                          if document_styles[style].type != WD_STYLE_TYPE.CHARACTER:
+diff --git a/ghostwriter/modules/reportwriter/jinja_funcs.py b/ghostwriter/modules/reportwriter/jinja_funcs.py
+index fcd8433a83e6c158e27d58bf3970c5f9ca6ad1f2..e8c062c57ff2d2893adeefd99c7e7173edb2f83e 100644
+--- a/ghostwriter/modules/reportwriter/jinja_funcs.py
++++ b/ghostwriter/modules/reportwriter/jinja_funcs.py
+@@ -8,7 +8,7 @@ import logging
+ import re
+ 
+ from bs4 import BeautifulSoup
+-from dateutil.parser import parse as parse_datetime
++from dateutil.parser import parse as dateutil_parse
+ from dateutil.parser._parser import ParserError
+ from django.conf import settings
+ from django.core.exceptions import ValidationError
+@@ -126,6 +126,28 @@ def compromised(targets):
+     return filtered_targets
+ 
+ 
++def parse_datetime(value):
++    """
++    Parse a date string, such as one of the dates in the report data.
++
++    Ghostwriter formats those dates with ``DATE_FORMAT`` before templates see them. An all-numeric
++    day-first format (``d/m/Y``, ``d.m.Y``) is ambiguous: ``03/11/2026`` is 3 November there, but
++    dateutil reads it month-first, as 11 March. So when the usual reading does not format back to
++    the string that was given and the day-first reading does, the day-first reading is the right one.
++    """
++    parsed = dateutil_parse(value)
++    if isinstance(value, str):
++        text = value.strip()
++        if dateformat(parsed, settings.DATE_FORMAT) != text:
++            try:
++                day_first = dateutil_parse(text, dayfirst=True)
++            except (ParserError, OverflowError):
++                return parsed
++            if dateformat(day_first, settings.DATE_FORMAT) == text:
++                return day_first
++    return parsed
++
++
+ def add_days(date, days):
+     """
+     Add a number of business days to a date.
 diff --git a/ghostwriter/modules/reportwriter/report/pptx.py b/ghostwriter/modules/reportwriter/report/pptx.py
-index c779c11b..f991280a 100644
+index c779c11b08cd4106baa13f61a7bb2306aa5b7306..f991280a7b7773e949fc7ccad61b080c7d54f7f6 100644
 --- a/ghostwriter/modules/reportwriter/report/pptx.py
 +++ b/ghostwriter/modules/reportwriter/report/pptx.py
 @@ -226,7 +226,7 @@ class ExportReportPptx(ExportBasePptx, ExportReportBase, ProjectSlidesMixin):
@@ -2162,7 +2241,7 @@ index c779c11b..f991280a 100644
  
                  REFERENCES
 diff --git a/ghostwriter/modules/reportwriter/report/xlsx.py b/ghostwriter/modules/reportwriter/report/xlsx.py
-index a140366c..8fa5c2ea 100644
+index a140366cdb300cea0d05e95ce855732eb3eee278..8fa5c2eafbf3bc1f6f07de0b02c2e536b40def3a 100644
 --- a/ghostwriter/modules/reportwriter/report/xlsx.py
 +++ b/ghostwriter/modules/reportwriter/report/xlsx.py
 @@ -8,6 +8,7 @@ from xlsxwriter.utility import xl_col_to_name
@@ -2202,7 +2281,7 @@ index a140366c..8fa5c2ea 100644
              # Affected Entities
              if finding["affected_entities"]:
 diff --git a/ghostwriter/modules/reportwriter/richtext/docx.py b/ghostwriter/modules/reportwriter/richtext/docx.py
-index 8559a073..6aee6a7b 100644
+index 8559a073d0d3f303362f04d4f94427e4dd9e2eb2..6aee6a7b16e1d837db7fec01b373682709d06e9a 100644
 --- a/ghostwriter/modules/reportwriter/richtext/docx.py
 +++ b/ghostwriter/modules/reportwriter/richtext/docx.py
 @@ -10,6 +10,7 @@ from django.conf import settings
@@ -2284,7 +2363,7 @@ index 8559a073..6aee6a7b 100644
              pf.line_spacing = 1.0
              pf.space_before = 0
 diff --git a/ghostwriter/reporting/admin.py b/ghostwriter/reporting/admin.py
-index 9eb9cf0e..c0507edd 100644
+index 9eb9cf0efc54eacfaa1360e40303ed97cc4c7f8a..c0507edd5d1cae1f4c33e96b17581360f190503e 100644
 --- a/ghostwriter/reporting/admin.py
 +++ b/ghostwriter/reporting/admin.py
 @@ -130,6 +130,7 @@ class FindingAdmin(ImportExportMixin, CollabAdminBase):
@@ -2304,7 +2383,7 @@ index 9eb9cf0e..c0507edd 100644
                  )
              },
 diff --git a/ghostwriter/reporting/filters.py b/ghostwriter/reporting/filters.py
-index d7203e91..71d08fa7 100644
+index d7203e9112291c782f88e091ec083aac8569da97..d580e91f3b464f10e61187d38017269ba215529c 100644
 --- a/ghostwriter/reporting/filters.py
 +++ b/ghostwriter/reporting/filters.py
 @@ -2,6 +2,7 @@
@@ -2319,7 +2398,7 @@ index d7203e91..71d08fa7 100644
  # Ghostwriter Libraries
  from ghostwriter.modules.custom_layout_object import SwitchToggle
  from ghostwriter.modules.shared import search_tags
-+from ghostwriter.reporting.validators import CVE_ID_PATTERN, CVE_ID_SEPARATORS
++from ghostwriter.reporting.validators import CVE_ID_PATTERN, CVE_ID_SEPARATORS, is_cve_fragment
  from ghostwriter.reporting.models import (
      Archive,
      Finding,
@@ -2377,38 +2456,40 @@ index d7203e91..71d08fa7 100644
                              ),
                              css_class="row g-3",
                          ),
-@@ -184,6 +205,22 @@ class FindingFilter(django_filters.FilterSet):
+@@ -184,6 +205,24 @@ class FindingFilter(django_filters.FilterSet):
          """Filter findings by tags."""
          return search_tags(queryset, value)
  
 +    def search_cves(self, queryset, name, value):
 +        """
 +        Filter findings by CVE identifiers. A full identifier must match exactly and part of one
-+        matches as a substring. Separate several with commas or spaces to match any of them.
++        matches as a substring. Separate several with commas or spaces to match any of them. A term
++        that cannot be part of a CVE identifier matches nothing.
 +        """
++        terms = [term.upper() for term in CVE_ID_SEPARATORS.split(value.strip()) if term]
++        if not terms:
++            return queryset
 +        query = Q()
-+        for term in CVE_ID_SEPARATORS.split(value.strip()):
-+            if not term:
-+                continue
-+            term = term.upper()
++        for term in terms:
 +            if CVE_ID_PATTERN.match(term):
 +                query |= Q(cves__contains=[term])
-+            else:
++            elif is_cve_fragment(term):
++                # The list is matched as JSON text, so other characters could match its punctuation
 +                query |= Q(cves__icontains=term)
-+        return queryset.filter(query) if query else queryset
++        return queryset.filter(query) if query else queryset.none()
 +
  
  class ObservationFilter(django_filters.FilterSet):
      """
 diff --git a/ghostwriter/reporting/management/__init__.py b/ghostwriter/reporting/management/__init__.py
 new file mode 100644
-index 00000000..e69de29b
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 diff --git a/ghostwriter/reporting/management/commands/__init__.py b/ghostwriter/reporting/management/commands/__init__.py
 new file mode 100644
-index 00000000..e69de29b
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 diff --git a/ghostwriter/reporting/management/commands/extract_cves.py b/ghostwriter/reporting/management/commands/extract_cves.py
 new file mode 100644
-index 00000000..c9ff97d0
+index 0000000000000000000000000000000000000000..c9ff97d00f9d722dbb378bda1bae0486b14942e6
 --- /dev/null
 +++ b/ghostwriter/reporting/management/commands/extract_cves.py
 @@ -0,0 +1,78 @@
@@ -2492,7 +2573,7 @@ index 00000000..c9ff97d0
 +        return len(pending)
 diff --git a/ghostwriter/reporting/migrations/0073_finding_cves.py b/ghostwriter/reporting/migrations/0073_finding_cves.py
 new file mode 100644
-index 00000000..dcf7440e
+index 0000000000000000000000000000000000000000..dcf7440e3421094e5c79a16c5ba3b5b7fe132b42
 --- /dev/null
 +++ b/ghostwriter/reporting/migrations/0073_finding_cves.py
 @@ -0,0 +1,33 @@
@@ -2530,7 +2611,7 @@ index 00000000..dcf7440e
 +        ),
 +    ]
 diff --git a/ghostwriter/reporting/models.py b/ghostwriter/reporting/models.py
-index 55291776..4e4ea9a6 100644
+index 5529177620a5d35bc8e1de0ec7b7a65cf9a6e00c..4e4ea9a6ac33d517470be6f337fb5dac40f0fb9b 100644
 --- a/ghostwriter/reporting/models.py
 +++ b/ghostwriter/reporting/models.py
 @@ -20,7 +20,11 @@ from taggit.managers import TaggableManager
@@ -2609,7 +2690,7 @@ index 55291776..4e4ea9a6 100644
      def display_title(self) -> str:
          if self.title:
 diff --git a/ghostwriter/reporting/resources.py b/ghostwriter/reporting/resources.py
-index 800f7074..7297f3dd 100644
+index 800f707415079130e15d01339049292e2560d2f1..7297f3ddb4173d25f6cfc37470d725940baf72f5 100644
 --- a/ghostwriter/reporting/resources.py
 +++ b/ghostwriter/reporting/resources.py
 @@ -3,12 +3,24 @@
@@ -2663,7 +2744,7 @@ index 800f7074..7297f3dd 100644
              "title",
              "description",
 diff --git a/ghostwriter/reporting/templates/reporting/finding_detail.html b/ghostwriter/reporting/templates/reporting/finding_detail.html
-index 6aa55668..956b5180 100644
+index 6aa556682988007d957bcdbc5c959c8e3a1cbaa3..956b5180cdb0b043b3eb4c93335e6600a923be48 100644
 --- a/ghostwriter/reporting/templates/reporting/finding_detail.html
 +++ b/ghostwriter/reporting/templates/reporting/finding_detail.html
 @@ -1,6 +1,6 @@
@@ -2695,7 +2776,7 @@ index 6aa55668..956b5180 100644
              <span class="library-tag library-tag-neutral">{{ tag|bleach }}</span>
            {% endfor %}
 diff --git a/ghostwriter/reporting/templates/reporting/finding_list.html b/ghostwriter/reporting/templates/reporting/finding_list.html
-index 8a82891a..7b7ee7a7 100644
+index 8a82891a5149affe7d7b41c29a18eeb01c948606..7b7ee7a7cadd0aa66e8fbea804552b286db9e163 100644
 --- a/ghostwriter/reporting/templates/reporting/finding_list.html
 +++ b/ghostwriter/reporting/templates/reporting/finding_list.html
 @@ -1,5 +1,5 @@
@@ -4194,7 +4275,7 @@ zby7dRyC4IA>MZ~u{>=mczz-P$gP}sGew~FMFN?5FR0t6&03f47U{k0NieFcMB=s-|
 z+K-b0VnTp_%j&NV{r7a~PiS8IgZ{7N=_>p0PmDi-9DxUcrJ_N&(H;|g_v-yG&UDJ&
 
 diff --git a/ghostwriter/reporting/templates/snippets/report_findings_table.html b/ghostwriter/reporting/templates/snippets/report_findings_table.html
-index 142eb9a9..1fd0dede 100644
+index 142eb9a9ab1e845f321f6fcfeda0b20a1cc97f65..1fd0dede71bbb85861f9ce923a5cc25daf493c31 100644
 --- a/ghostwriter/reporting/templates/snippets/report_findings_table.html
 +++ b/ghostwriter/reporting/templates/snippets/report_findings_table.html
 @@ -1,6 +1,7 @@
@@ -4225,10 +4306,10 @@ index 142eb9a9..1fd0dede 100644
                <td class="align-middle text-start">
 diff --git a/ghostwriter/reporting/tests/test_cves.py b/ghostwriter/reporting/tests/test_cves.py
 new file mode 100644
-index 00000000..e502af8e
+index 0000000000000000000000000000000000000000..a3765eba662a0a994e440eba8b08741cfab25485
 --- /dev/null
 +++ b/ghostwriter/reporting/tests/test_cves.py
-@@ -0,0 +1,304 @@
+@@ -0,0 +1,356 @@
 +"""Tests for CVE identifiers on findings."""
 +
 +# Standard Libraries
@@ -4260,6 +4341,7 @@ index 00000000..e502af8e
 +from ghostwriter.reporting.validators import (
 +    clean_cves,
 +    find_cves,
++    is_cve_fragment,
 +    normalize_cves,
 +    validate_cve_list,
 +)
@@ -4304,6 +4386,35 @@ index 00000000..e502af8e
 +        )
 +        self.assertEqual(clean_cves({"cve": "CVE-2021-44228"}), [])
 +        self.assertEqual(clean_cves(None), [])
++
++    def test_oversized_sequence_numbers_are_not_cve_ids(self):
++        # Python refuses to convert more than 4,300 digits to a number, which used to raise
++        # from the sort and break every page and export that read the finding
++        huge = "CVE-2021-" + "9" * 5000
++        self.assertEqual(clean_cves([huge, "CVE-2021-44228"]), ["CVE-2021-44228"])
++        self.assertEqual(clean_cves(huge), [])
++        self.assertEqual(find_cves(f"see {huge} and CVE-2014-0160"), ["CVE-2014-0160"])
++        with self.assertRaises(ValueError):
++            normalize_cves([huge])
++        with self.assertRaises(ValidationError):
++            validate_cve_list([huge])
++        # Nineteen digits is the most a 32-character column holds; one more is refused
++        longest = "CVE-2021-" + "9" * 19
++        self.assertEqual(clean_cves([longest, "CVE-2021-" + "9" * 20]), [longest])
++        self.assertLessEqual(len(longest), 32)
++
++    def test_only_ascii_digits_are_accepted(self):
++        for value in ("CVE-２０２１-４４２２８", "CVE-٢٠٢١-٤٤٢٢٨"):
++            self.assertEqual(clean_cves([value]), [])
++            self.assertEqual(find_cves(value), [])
++            with self.assertRaises(ValueError):
++                normalize_cves(value)
++
++    def test_is_cve_fragment(self):
++        for value in ("cve", "CVE-2021", "2021-4422", "44228", "-"):
++            self.assertTrue(is_cve_fragment(value), value)
++        for value in ("[", "]", '"', ", ", "CVE 2021", "log4j", "", None, "2021\n"):
++            self.assertFalse(is_cve_fragment(value), value)
 +
 +    def test_find_cves_in_text(self):
 +        text = (
@@ -4476,6 +4587,28 @@ index 00000000..e502af8e
 +    def test_several_identifiers_match_any(self):
 +        self.assertEqual(self._search("CVE-2021-44228, CVE-2014-0160"), {self.log4shell, self.heartbleed})
 +
++    def test_json_punctuation_matches_nothing(self):
++        # The list is stored as JSON; "[" or a quote must not match the stored text
++        for value in ("[", "]", '"', "[]", '["CVE', "log4j"):
++            self.assertEqual(self._search(value), set(), value)
++        self.assertEqual(self._search("[ CVE-2014-0160"), {self.heartbleed})
++        self.assertEqual(self._search("  "), {self.log4shell, self.near_miss, self.heartbleed, self.none})
++
++    def test_library_search_only_looks_in_cves_for_cve_like_terms(self):
++        user = MgrFactory(password=PASSWORD)
++        client = Client()
++        self.assertTrue(client.login(username=user.username, password=PASSWORD))
++
++        def search(term):
++            response = client.get(reverse("reporting:findings"), {"finding": term})
++            self.assertEqual(response.status_code, 200)
++            return set(response.context["filter"].qs)
++
++        self.assertEqual(search("2021-4422"), {self.log4shell, self.near_miss})
++        self.assertEqual(search("cve-2014"), {self.heartbleed})
++        for term in ("[", "]", '"'):
++            self.assertEqual(search(term), set(), term)
++
 +    def test_report_findings_can_be_filtered(self):
 +        rfl = ReportFindingLinkFactory(cves=["CVE-2023-4966"])
 +        ReportFindingLinkFactory()
@@ -4534,7 +4667,7 @@ index 00000000..e502af8e
 +        self.rfl.refresh_from_db()
 +        self.assertEqual(self.rfl.cves, ["CVE-2023-4966"])
 diff --git a/ghostwriter/reporting/tests/test_exporters.py b/ghostwriter/reporting/tests/test_exporters.py
-index a483feae..ad868407 100644
+index a483feaee9bb45609314f0e6575f3f7808ff2764..ad868407e79e2aff255660600efbd262a2729da1 100644
 --- a/ghostwriter/reporting/tests/test_exporters.py
 +++ b/ghostwriter/reporting/tests/test_exporters.py
 @@ -1,14 +1,20 @@
@@ -4618,7 +4751,7 @@ index a483feae..ad868407 100644
          exporters = [
              ExportProjectJson(self.project),
 diff --git a/ghostwriter/reporting/tests/test_footnotes.py b/ghostwriter/reporting/tests/test_footnotes.py
-index 904cbf03..00a4f193 100644
+index 904cbf03976152d9894ac97e4c654eea00df9b18..00a4f193a78bfdd86ddc58f823d48f214f033328 100644
 --- a/ghostwriter/reporting/tests/test_footnotes.py
 +++ b/ghostwriter/reporting/tests/test_footnotes.py
 @@ -7,6 +7,7 @@ import tempfile
@@ -4664,7 +4797,7 @@ index 904cbf03..00a4f193 100644
 +        self.assertEqual(paragraph.runs[0].style.name, "Footnote Reference")
 +        self.assertEqual(paragraph.text.strip(), "The footnote")
 diff --git a/ghostwriter/reporting/tests/test_views.py b/ghostwriter/reporting/tests/test_views.py
-index 0ab114ee..e062654e 100644
+index 0ab114ee62ceeb23de07fc2292f5c78cb6bf06ed..061bdc82547e65d1c83dee74074e380efa367a0f 100644
 --- a/ghostwriter/reporting/tests/test_views.py
 +++ b/ghostwriter/reporting/tests/test_views.py
 @@ -1122,7 +1122,8 @@ class FindingsListViewTests(TestCase):
@@ -4751,8 +4884,32 @@ index 0ab114ee..e062654e 100644
      def test_view_xlsx_prepares_supporting_evidence_names_once(self):
          from ghostwriter.reporting.views2 import report as report_views
  
+@@ -6349,6 +6410,23 @@ class ReportTemplateFilterTests(TestCase):
+         new_date = format_datetime(test_date, self.new_date_string)
+         self.assertEqual(new_date, "Mar 28, 2022")
+ 
++    def test_dates_in_a_day_first_numeric_format_are_read_day_first(self):
++        # Ghostwriter formats report dates with DATE_FORMAT before templates see them; dateutil
++        # alone reads 03/11/2026 month-first, as 11 March
++        for date_format, text in (("d/m/Y", "03/11/2026"), ("d.m.Y", "03.11.2026"), ("j/n/y", "3/11/26")):
++            with self.settings(DATE_FORMAT=date_format):
++                self.assertEqual(format_datetime(text, "Y-m-d"), "2026-11-03", date_format)
++                self.assertEqual(format_datetime(add_days(text, 10), "Y-m-d"), "2026-11-17", date_format)
++        # Formats that were never ambiguous, and dates typed in another format, read as before
++        with self.settings(DATE_FORMAT="m/d/Y"):
++            self.assertEqual(format_datetime("03/11/2026", "Y-m-d"), "2026-03-11")
++        with self.settings(DATE_FORMAT="d M Y"):
++            self.assertEqual(format_datetime("03/11/2026", "Y-m-d"), "2026-03-11")
++            self.assertEqual(format_datetime("2026-11-03", "d M Y"), "03 Nov 2026")
++        with self.settings(DATE_FORMAT="d/m/Y"):
++            self.assertEqual(format_datetime("2026-11-03", "Y-m-d"), "2026-11-03")
++            self.assertEqual(format_datetime("25/11/2026", "Y-m-d"), "2026-11-25")
++
+     def test_format_datetime_with_invalid_string(self):
+         test_date = "Not a Date"
+         with self.assertRaises(InvalidFilterValue):
 diff --git a/ghostwriter/reporting/validators.py b/ghostwriter/reporting/validators.py
-index 94559709..b3eefe45 100644
+index 94559709c7d95a71097596839b08e43d266e0bd9..2fd4e9129f1c5cf7911701c72cdd9522a3645d53 100644
 --- a/ghostwriter/reporting/validators.py
 +++ b/ghostwriter/reporting/validators.py
 @@ -1,6 +1,10 @@
@@ -4766,21 +4923,32 @@ index 94559709..b3eefe45 100644
  from django.core.validators import FileExtensionValidator
  
  EVIDENCE_ALLOWED_EXTENSIONS = ["txt", "md", "log", "jpg", "jpeg", "png"]
-@@ -16,3 +20,73 @@ def validate_evidence_extension(value):
+@@ -16,3 +20,84 @@ def validate_evidence_extension(value):
      text and image files that will work for report documents.
      """
      return FileExtensionValidator(allowed_extensions=EVIDENCE_ALLOWED_EXTENSIONS)(value)
 +
 +
-+# CVE identifiers: the year, then a sequence number of at least four digits (CVE-2021-44228)
-+CVE_ID_PATTERN = re.compile(r"^CVE-\d{4}-\d{4,}$")
-+CVE_ID_SEARCH = re.compile(r"\bCVE-\d{4}-\d{4,}\b", re.IGNORECASE)
++# CVE identifiers: the year, then a sequence number of four to nineteen digits (CVE-2021-44228).
++# ASCII digits only (``\d`` would also match full-width and other Unicode digits, which never match
++# a KEV entry or an EPSS score), and a bounded length, so an ID always fits the 32-character columns
++# that store it and can always be sorted as a number.
++CVE_ID_MAX_DIGITS = 19
++CVE_ID_PATTERN = re.compile(r"^CVE-[0-9]{4}-[0-9]{4,%d}\Z" % CVE_ID_MAX_DIGITS)
++CVE_ID_SEARCH = re.compile(r"\bCVE-[0-9]{4}-[0-9]{4,%d}\b" % CVE_ID_MAX_DIGITS, re.IGNORECASE)
 +CVE_ID_SEPARATORS = re.compile(r"[\s,;]+")
++# What a search for part of a CVE ID can contain; anything else cannot match one
++CVE_ID_FRAGMENT = re.compile(r"^[CVEcve0-9-]+\Z")
 +
 +
 +def _cve_sort_key(cve_id):
 +    _, year, number = cve_id.split("-")
 +    return int(year), int(number)
++
++
++def is_cve_fragment(text):
++    """Return True if ``text`` could be part of a CVE identifier, such as ``2021-44`` or ``cve-2021``."""
++    return bool(CVE_ID_FRAGMENT.match(text or ""))
 +
 +
 +def normalize_cves(value):
@@ -4841,21 +5009,34 @@ index 94559709..b3eefe45 100644
 +    except ValueError as exception:
 +        raise ValidationError(str(exception), code="invalid_cve") from exception
 diff --git a/ghostwriter/reporting/views2/finding.py b/ghostwriter/reporting/views2/finding.py
-index 7e33fb7a..7a38b64e 100644
+index 7e33fb7a725a996b790845f85591619d5740e9dd..db2e5b4ee046797e3fe7ab1bfef5ea0dcf23a051 100644
 --- a/ghostwriter/reporting/views2/finding.py
 +++ b/ghostwriter/reporting/views2/finding.py
-@@ -67,7 +67,9 @@ class FindingListView(RoleBasedAccessControlMixin, ListView):
+@@ -18,6 +18,7 @@ from ghostwriter.modules.shared import get_tags_for_queryset
+ from ghostwriter.reporting.filters import FindingFilter
+ from ghostwriter.reporting.forms import FindingNoteForm
+ from ghostwriter.reporting.models import Finding, FindingNote, ReportFindingLink
++from ghostwriter.reporting.validators import is_cve_fragment
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -66,9 +67,12 @@ class FindingListView(RoleBasedAccessControlMixin, ListView):
+                 "Displaying search results for: {}".format(search_term),
                  extra_tags="alert-success",
              )
-             findings = findings.filter(
+-            findings = findings.filter(
 -                Q(title__icontains=search_term) | Q(description__icontains=search_term)
-+                Q(title__icontains=search_term)
-+                | Q(description__icontains=search_term)
-+                | Q(cves__icontains=search_term)
-             )
+-            )
++            query = Q(title__icontains=search_term) | Q(description__icontains=search_term)
++            # CVE IDs are stored as a JSON list and matched as text, so only search them for
++            # something that can be part of a CVE ID; "[" or a quote would match the JSON itself
++            if is_cve_fragment(search_term):
++                query |= Q(cves__icontains=search_term)
++            findings = findings.filter(query)
          findings = findings.order_by("severity__weight", "-cvss_score", "finding_type", "title")
          return findings
-@@ -163,6 +165,7 @@ class ConvertFinding(RoleBasedAccessControlMixin, SingleObjectMixin, View):
+ 
+@@ -163,6 +167,7 @@ class ConvertFinding(RoleBasedAccessControlMixin, SingleObjectMixin, View):
              finding_type=rfl.finding_type,
              cvss_score=rfl.cvss_score,
              cvss_vector=rfl.cvss_vector,
@@ -4864,7 +5045,7 @@ index 7e33fb7a..7a38b64e 100644
          )
          finding.save()
 diff --git a/ghostwriter/reporting/views2/report_finding_link.py b/ghostwriter/reporting/views2/report_finding_link.py
-index 79d3cf2d..08c183f7 100644
+index 79d3cf2d3fbc90efaf0dff314f8e5096e612f45e..08c183f7e68bdc399c113f515b5301a660571457 100644
 --- a/ghostwriter/reporting/views2/report_finding_link.py
 +++ b/ghostwriter/reporting/views2/report_finding_link.py
 @@ -95,6 +95,7 @@ class AssignFinding(RoleBasedAccessControlMixin, SingleObjectMixin, View):
@@ -4876,7 +5057,7 @@ index 79d3cf2d..08c183f7 100644
  
              assigned_to=self.request.user,
 diff --git a/ghostwriter/static/css/design_system.css b/ghostwriter/static/css/design_system.css
-index c070b017..fb3e3933 100644
+index c070b0171e5830f2c023e2299c31660b2617ed6c..fb3e39338066416b9d6174a7bff43fcd198be362 100644
 --- a/ghostwriter/static/css/design_system.css
 +++ b/ghostwriter/static/css/design_system.css
 @@ -13544,3 +13544,38 @@ a.report-item-title {
@@ -4920,10 +5101,10 @@ index c070b017..fb3e3933 100644
 +}
 diff --git a/ghostwriter/vulnintel/__init__.py b/ghostwriter/vulnintel/__init__.py
 new file mode 100644
-index 00000000..e69de29b
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 diff --git a/ghostwriter/vulnintel/admin.py b/ghostwriter/vulnintel/admin.py
 new file mode 100644
-index 00000000..24984289
+index 0000000000000000000000000000000000000000..a94aef89a531a4cbfb677b096bca270207f01e49
 --- /dev/null
 +++ b/ghostwriter/vulnintel/admin.py
 @@ -0,0 +1,160 @@
@@ -4942,7 +5123,7 @@ index 00000000..24984289
 +from ghostwriter.singleton.admin import SingletonModelAdmin
 +from ghostwriter.vulnintel.models import EpssScore, KnownExploitedVulnerability, VulnIntelConfiguration
 +from ghostwriter.vulnintel.schedule import get_refresh_schedule
-+from ghostwriter.vulnintel.tasks import REFRESH_TASK
++from ghostwriter.vulnintel.tasks import REFRESH_TASK, TASK_TIMEOUT
 +
 +STATUS_FIELDS = (
 +    "schedule_status",
@@ -5049,7 +5230,7 @@ index 00000000..24984289
 +            self.message_user(request, "Enable at least one source before refreshing.", messages.WARNING)
 +            return HttpResponseRedirect(change_url)
 +        try:
-+            async_task(REFRESH_TASK)
++            async_task(REFRESH_TASK, q_options={"timeout": TASK_TIMEOUT})
 +        except Exception as exception:  # pylint: disable=broad-exception-caught
 +            self.message_user(request, f"Could not queue the refresh: {exception}", messages.ERROR)
 +        else:
@@ -5089,7 +5270,7 @@ index 00000000..24984289
 +    search_fields = ("cve_id",)
 diff --git a/ghostwriter/vulnintel/apps.py b/ghostwriter/vulnintel/apps.py
 new file mode 100644
-index 00000000..32fb879b
+index 0000000000000000000000000000000000000000..32fb879b12c6735177930a588dbaa8f7cec5f94a
 --- /dev/null
 +++ b/ghostwriter/vulnintel/apps.py
 @@ -0,0 +1,12 @@
@@ -5107,7 +5288,7 @@ index 00000000..32fb879b
 +        import ghostwriter.vulnintel.signals  # noqa F401 isort:skip
 diff --git a/ghostwriter/vulnintel/context.py b/ghostwriter/vulnintel/context.py
 new file mode 100644
-index 00000000..b7f2967c
+index 0000000000000000000000000000000000000000..b7f2967cbd2e47051a0810c8f34746afe761e648
 --- /dev/null
 +++ b/ghostwriter/vulnintel/context.py
 @@ -0,0 +1,155 @@
@@ -5268,10 +5449,10 @@ index 00000000..b7f2967c
 +    return rep
 diff --git a/ghostwriter/vulnintel/feeds.py b/ghostwriter/vulnintel/feeds.py
 new file mode 100644
-index 00000000..13b0dfa9
+index 0000000000000000000000000000000000000000..91b9be6c077ed48005958e988480a738949e95fb
 --- /dev/null
 +++ b/ghostwriter/vulnintel/feeds.py
-@@ -0,0 +1,233 @@
+@@ -0,0 +1,322 @@
 +"""Download and parse the CISA KEV catalog and FIRST EPSS scores."""
 +
 +# Standard Libraries
@@ -5280,12 +5461,16 @@ index 00000000..13b0dfa9
 +import io
 +import json
 +import re
++import time
++import zlib
 +from dataclasses import dataclass, field
 +from datetime import date, datetime, timezone
 +from decimal import Decimal, InvalidOperation
++from urllib.parse import urljoin, urlsplit, urlunsplit
 +
 +# 3rd Party Libraries
 +import requests
++import urllib3
 +
 +# Ghostwriter Libraries
 +from ghostwriter.reporting.validators import CVE_ID_PATTERN
@@ -5296,6 +5481,11 @@ index 00000000..13b0dfa9
 +MIN_EPSS_ROWS = 100000
 +
 +GZIP_MAGIC = b"\x1f\x8b"
++READ_CHUNK = 65536
++# A download may follow this many redirects, each of which must stay on HTTPS
++MAX_REDIRECTS = 5
++# The request timeout bounds each connection attempt and each read; a whole download gets this many times it
++DOWNLOAD_TIMEOUT_FACTOR = 5
 +USER_AGENT = "Ghostwriter vulnerability intelligence (+https://github.com/benheise/Ghostwriter)"
 +EPSS_HEADER = re.compile(r"model_version:(?P<model>[^,\s]+).*?score_date:(?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})")
 +
@@ -5320,29 +5510,114 @@ index 00000000..13b0dfa9
 +    scores: dict[str, tuple[float, float]] = field(default_factory=dict)
 +
 +
++def display_url(url):
++    """Return ``url`` without credentials, query string, or fragment, for messages, logs, and task results."""
++    try:
++        parts = urlsplit(url)
++        host = parts.hostname or ""
++        if parts.port:
++            host = f"{host}:{parts.port}"
++        return urlunsplit((parts.scheme, host, parts.path, "", ""))
++    except ValueError:
++        return "the feed address"
++
++
++def _megabytes(max_bytes):
++    return max(max_bytes // (1024 * 1024), 1)
++
++
++def _read_capped(stream, max_bytes, too_large):
++    """Read ``stream`` in chunks and raise ``FeedError(too_large)`` as soon as it passes ``max_bytes``."""
++    body = bytearray()
++    while True:
++        chunk = stream.read(READ_CHUNK)
++        if not chunk:
++            return bytes(body)
++        body.extend(chunk)
++        if max_bytes and len(body) > max_bytes:
++            raise FeedError(too_large)
++
++
++def gunzip(data, max_bytes, name):
++    """
++    Decompress gzip ``data`` without ever holding more than ``max_bytes`` (plus one chunk) of output,
++    whatever the data claims to expand to. Raises ``FeedError`` if it is larger or damaged.
++    """
++    too_large = f"The decompressed {name} is larger than the {_megabytes(max_bytes or 0)} MB limit"
++    try:
++        with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
++            return _read_capped(stream, max_bytes, too_large)
++    except (OSError, EOFError, zlib.error) as exception:
++        raise FeedError(f"The {name} could not be decompressed: {exception}") from exception
++
++
 +def download(url, timeout, max_bytes):
 +    """
 +    Return the body of ``url`` as bytes.
 +
-+    TLS certificates are verified and the proxy settings in the environment are honoured. Raises
-+    ``FeedError`` if the request fails, a redirect leaves HTTPS, or the body is larger than ``max_bytes``.
++    TLS certificates are verified and the proxy settings in the environment are honoured. ``timeout``
++    bounds each connection attempt and each read, and the whole download is abandoned after
++    ``DOWNLOAD_TIMEOUT_FACTOR`` times as long. Redirects are followed one at a time and only to HTTPS
++    addresses. Raises ``FeedError`` if the request fails, a redirect leaves HTTPS, or the body is larger
++    than ``max_bytes`` (as sent, and again once any transport compression is undone). Messages name the
++    address without its credentials or query string.
 +    """
++    shown = display_url(url)
++    too_large = f"{shown} is larger than the {_megabytes(max_bytes)} MB limit"
++    deadline = time.monotonic() + max(timeout, 1) * DOWNLOAD_TIMEOUT_FACTOR
++    # Ask for the file as it is: transport compression would let a small answer expand without limit
++    headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}
++    current = url
 +    try:
-+        with requests.get(url, timeout=timeout, stream=True, headers={"User-Agent": USER_AGENT}) as response:
-+            if not response.url.lower().startswith("https://"):
-+                raise FeedError(f"{url} redirected to a non-HTTPS address")
-+            response.raise_for_status()
-+            declared = response.headers.get("Content-Length")
-+            if declared and declared.isdigit() and int(declared) > max_bytes:
-+                raise FeedError(f"{url} is larger than the {max_bytes // (1024 * 1024)} MB limit")
-+            body = bytearray()
-+            for chunk in response.iter_content(chunk_size=65536):
-+                body.extend(chunk)
-+                if len(body) > max_bytes:
-+                    raise FeedError(f"{url} is larger than the {max_bytes // (1024 * 1024)} MB limit")
-+            return bytes(body)
-+    except requests.RequestException as exception:
-+        raise FeedError(f"Could not download {url}: {exception}") from exception
++        with requests.Session() as session:
++            for _ in range(MAX_REDIRECTS + 1):
++                if not current.lower().startswith("https://"):
++                    raise FeedError(f"{shown} redirected to a non-HTTPS address")
++                response = session.get(current, timeout=timeout, stream=True, headers=headers, allow_redirects=False)
++                with response:
++                    if response.is_redirect or response.is_permanent_redirect:
++                        current = urljoin(current, response.headers.get("Location", ""))
++                        continue
++                    response.raise_for_status()
++                    declared = response.headers.get("Content-Length")
++                    if declared and declared.isdigit() and int(declared) > max_bytes:
++                        raise FeedError(too_large)
++                    body = bytearray()
++                    while True:
++                        # The raw stream, so what counts against the limit is what the server sent.
++                        # read1 returns after one read from the network, so a server that trickles
++                        # data cannot keep this loop away from the deadline check.
++                        chunk = response.raw.read1(READ_CHUNK, decode_content=False)
++                        if not chunk:
++                            break
++                        body.extend(chunk)
++                        if len(body) > max_bytes:
++                            raise FeedError(too_large)
++                        if time.monotonic() > deadline:
++                            raise FeedError(
++                                f"{shown} did not finish downloading in "
++                                f"{max(timeout, 1) * DOWNLOAD_TIMEOUT_FACTOR} seconds"
++                            )
++                    encoding = response.headers.get("Content-Encoding", "").strip().lower()
++                    if encoding in ("gzip", "x-gzip"):
++                        # The server compressed the answer anyway; undo it under the same limit
++                        return gunzip(bytes(body), max_bytes, f"answer from {shown}")
++                    if encoding not in ("", "identity"):
++                        raise FeedError(f"{shown} answered with an unsupported encoding ({encoding[:32]})")
++                    return bytes(body)
++            raise FeedError(f"{shown} redirected more than {MAX_REDIRECTS} times")
++    except requests.HTTPError as exception:
++        status = getattr(exception.response, "status_code", None)
++        raise FeedError(f"Could not download {shown}: HTTP {status or 'error'}") from exception
++    except (requests.RequestException, urllib3.exceptions.HTTPError, OSError) as exception:
++        # The libraries' own messages repeat the full address, so name the kind of failure instead
++        raise FeedError(f"Could not download {shown}: {exception.__class__.__name__}") from exception
++
++
++def _text(value, limit=None):
++    """Feed text as a string PostgreSQL can store (it rejects NUL characters), cut to ``limit``."""
++    text = str(value or "").replace("\x00", "")
++    return text[:limit] if limit else text
 +
 +
 +def _parse_date(value):
@@ -5371,13 +5646,13 @@ index 00000000..13b0dfa9
 +    """Parse CISA's KEV catalog (JSON) and return a ``KevCatalog``. Raises ``FeedError`` if it looks wrong."""
 +    try:
 +        document = json.loads(data)
-+    except (ValueError, UnicodeDecodeError) as exception:
-+        raise FeedError(f"The KEV catalog is not valid JSON: {exception}") from exception
++    except (ValueError, UnicodeDecodeError, RecursionError) as exception:
++        raise FeedError(f"The KEV catalog is not valid JSON: {exception.__class__.__name__}") from exception
 +    if not isinstance(document, dict) or not isinstance(document.get("vulnerabilities"), list):
 +        raise FeedError("The KEV catalog has no list of vulnerabilities")
 +
 +    catalog = KevCatalog(
-+        version=str(document.get("catalogVersion") or "")[:64],
++        version=_text(document.get("catalogVersion"), 64),
 +        released_at=_parse_datetime(document.get("dateReleased")),
 +    )
 +    seen = set()
@@ -5391,16 +5666,16 @@ index 00000000..13b0dfa9
 +        catalog.entries.append(
 +            {
 +                "cve_id": cve_id,
-+                "vendor": str(item.get("vendorProject") or "")[:255],
-+                "product": str(item.get("product") or "")[:255],
-+                "name": str(item.get("vulnerabilityName") or "")[:500],
++                "vendor": _text(item.get("vendorProject"), 255),
++                "product": _text(item.get("product"), 255),
++                "name": _text(item.get("vulnerabilityName"), 500),
 +                "date_added": _parse_date(item.get("dateAdded")),
 +                "due_date": _parse_date(item.get("dueDate")),
 +                "known_ransomware": str(item.get("knownRansomwareCampaignUse") or "").strip().lower() == "known",
-+                "short_description": str(item.get("shortDescription") or ""),
-+                "required_action": str(item.get("requiredAction") or ""),
-+                "notes": str(item.get("notes") or ""),
-+                "cwes": [str(cwe) for cwe in cwes] if isinstance(cwes, list) else [],
++                "short_description": _text(item.get("shortDescription")),
++                "required_action": _text(item.get("requiredAction")),
++                "notes": _text(item.get("notes")),
++                "cwes": [_text(cwe, 32) for cwe in cwes[:50]] if isinstance(cwes, list) else [],
 +            }
 +        )
 +
@@ -5431,41 +5706,39 @@ index 00000000..13b0dfa9
 +    sanity check. ``max_bytes`` limits the decompressed size. Raises ``FeedError`` if it looks wrong.
 +    """
 +    if data[:2] == GZIP_MAGIC:
-+        stream = gzip.GzipFile(fileobj=io.BytesIO(data))
-+    else:
-+        stream = io.BytesIO(data)
-+    text = io.TextIOWrapper(stream, encoding="utf-8", errors="replace", newline="")
++        data = gunzip(data, max_bytes, "EPSS file")
++    elif max_bytes and len(data) > max_bytes:
++        raise FeedError(f"The EPSS file is larger than the {_megabytes(max_bytes)} MB limit")
++    rows = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace", newline="")
 +
-+    read = 0
-+
-+    def lines():
-+        nonlocal read
-+        try:
-+            for line in text:
-+                read += len(line)
-+                if max_bytes and read > max_bytes:
-+                    raise FeedError(
-+                        f"The decompressed EPSS file is larger than the {max_bytes // (1024 * 1024)} MB limit"
-+                    )
-+                yield line
-+        except (OSError, EOFError) as exception:
-+            raise FeedError(f"The EPSS file could not be decompressed: {exception}") from exception
-+
-+    rows = lines()
 +    first = next(rows, "")
 +    match = EPSS_HEADER.search(first) if first.startswith("#") else None
 +    if not match:
 +        raise FeedError("The EPSS file does not start with its model version and score date")
++    try:
++        score_date = date.fromisoformat(match.group("date"))
++    except ValueError as exception:
++        raise FeedError(f"The EPSS file has an impossible score date ({match.group('date')})") from exception
 +    header = next(rows, "").strip().lower()
 +    if header.replace(" ", "") != "cve,epss,percentile":
 +        raise FeedError("The EPSS file does not have the columns cve, epss and percentile")
 +
-+    result = EpssScores(
-+        model_version=match.group("model")[:64],
-+        score_date=date.fromisoformat(match.group("date")),
-+        total_rows=0,
-+    )
-+    for record in csv.reader(rows):
++    result = EpssScores(model_version=_text(match.group("model"), 64), score_date=score_date, total_rows=0)
++    try:
++        _read_epss_rows(csv.reader(rows), wanted, result)
++    except csv.Error as exception:
++        raise FeedError(f"The EPSS file is not valid CSV: {exception}") from exception
++
++    if result.total_rows < MIN_EPSS_ROWS:
++        raise FeedError(
++            f"The EPSS file has only {result.total_rows} rows; "
++            f"expected at least {MIN_EPSS_ROWS}, so it is probably truncated"
++        )
++    return result
++
++
++def _read_epss_rows(records, wanted, result):
++    for record in records:
 +        if len(record) < 3:
 +            continue
 +        result.total_rows += 1
@@ -5476,30 +5749,27 @@ index 00000000..13b0dfa9
 +        if CVE_ID_PATTERN.match(cve_id) and epss is not None and percentile is not None:
 +            result.scores[cve_id] = (epss, percentile)
 +
-+    if result.total_rows < MIN_EPSS_ROWS:
-+        raise FeedError(
-+            f"The EPSS file has only {result.total_rows} rows; "
-+            f"expected at least {MIN_EPSS_ROWS}, so it is probably truncated"
-+        )
-+    return result
 +
-+
-+def parse_epss_api(data):
++def parse_epss_api(data, wanted=None):
 +    """
 +    Parse a response from FIRST's EPSS API and return ``{cve_id: (epss, percentile, score_date)}``.
-+    Raises ``FeedError`` if the response is not a successful API answer.
++    Only the CVE IDs in ``wanted`` are kept, when it is given, so an answer cannot add scores nobody
++    asked for. Raises ``FeedError`` if the response is not a successful API answer.
 +    """
 +    try:
 +        document = json.loads(data)
-+    except (ValueError, UnicodeDecodeError) as exception:
-+        raise FeedError(f"The EPSS API answer is not valid JSON: {exception}") from exception
++    except (ValueError, UnicodeDecodeError, RecursionError) as exception:
++        raise FeedError(f"The EPSS API answer is not valid JSON: {exception.__class__.__name__}") from exception
 +    if not isinstance(document, dict) or str(document.get("status", "")).upper() != "OK":
 +        raise FeedError("The EPSS API did not answer OK")
 +    scores = {}
-+    for item in document.get("data") or []:
++    rows = document.get("data")
++    for item in rows if isinstance(rows, list) else []:
 +        if not isinstance(item, dict):
 +            continue
 +        cve_id = str(item.get("cve", "")).strip().upper()
++        if wanted is not None and cve_id not in wanted:
++            continue
 +        epss, percentile = _score(item.get("epss")), _score(item.get("percentile"))
 +        score_date = _parse_date(item.get("date"))
 +        if CVE_ID_PATTERN.match(cve_id) and epss is not None and percentile is not None and score_date:
@@ -5507,13 +5777,13 @@ index 00000000..13b0dfa9
 +    return scores
 diff --git a/ghostwriter/vulnintel/management/__init__.py b/ghostwriter/vulnintel/management/__init__.py
 new file mode 100644
-index 00000000..e69de29b
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 diff --git a/ghostwriter/vulnintel/management/commands/__init__.py b/ghostwriter/vulnintel/management/commands/__init__.py
 new file mode 100644
-index 00000000..e69de29b
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 diff --git a/ghostwriter/vulnintel/management/commands/import_epss.py b/ghostwriter/vulnintel/management/commands/import_epss.py
 new file mode 100644
-index 00000000..9180873b
+index 0000000000000000000000000000000000000000..9180873b9484564cbe3ceea620c9c0afeac60a36
 --- /dev/null
 +++ b/ghostwriter/vulnintel/management/commands/import_epss.py
 @@ -0,0 +1,33 @@
@@ -5552,7 +5822,7 @@ index 00000000..9180873b
 +            raise CommandError(str(exception)) from exception
 diff --git a/ghostwriter/vulnintel/management/commands/import_kev.py b/ghostwriter/vulnintel/management/commands/import_kev.py
 new file mode 100644
-index 00000000..c180b205
+index 0000000000000000000000000000000000000000..c180b2051ee374951396773bfdda1a7e104971f5
 --- /dev/null
 +++ b/ghostwriter/vulnintel/management/commands/import_kev.py
 @@ -0,0 +1,33 @@
@@ -5591,7 +5861,7 @@ index 00000000..c180b205
 +            raise CommandError(str(exception)) from exception
 diff --git a/ghostwriter/vulnintel/management/commands/refresh_vuln_intel.py b/ghostwriter/vulnintel/management/commands/refresh_vuln_intel.py
 new file mode 100644
-index 00000000..de7606b9
+index 0000000000000000000000000000000000000000..de7606b9167ba18c70e542720f4d7d8417459091
 --- /dev/null
 +++ b/ghostwriter/vulnintel/management/commands/refresh_vuln_intel.py
 @@ -0,0 +1,18 @@
@@ -5615,7 +5885,7 @@ index 00000000..de7606b9
 +        self.stdout.write(summary)
 diff --git a/ghostwriter/vulnintel/migrations/0001_initial.py b/ghostwriter/vulnintel/migrations/0001_initial.py
 new file mode 100644
-index 00000000..cf835762
+index 0000000000000000000000000000000000000000..cf835762426d916ab053a238e23d773e18d58bc3
 --- /dev/null
 +++ b/ghostwriter/vulnintel/migrations/0001_initial.py
 @@ -0,0 +1,232 @@
@@ -5853,7 +6123,7 @@ index 00000000..cf835762
 +    ]
 diff --git a/ghostwriter/vulnintel/migrations/0002_epss_threshold.py b/ghostwriter/vulnintel/migrations/0002_epss_threshold.py
 new file mode 100644
-index 00000000..bf570d8a
+index 0000000000000000000000000000000000000000..bf570d8a3637d4ad6b5d86810392a73ed448fca4
 --- /dev/null
 +++ b/ghostwriter/vulnintel/migrations/0002_epss_threshold.py
 @@ -0,0 +1,24 @@
@@ -5881,15 +6151,48 @@ index 00000000..bf570d8a
 +            ),
 +        ),
 +    ]
+diff --git a/ghostwriter/vulnintel/migrations/0003_request_timeout_help_text.py b/ghostwriter/vulnintel/migrations/0003_request_timeout_help_text.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..26c7c3b8605549565c01220e31ebae9f5c175319
+--- /dev/null
++++ b/ghostwriter/vulnintel/migrations/0003_request_timeout_help_text.py
+@@ -0,0 +1,27 @@
++# Generated by Django 5.2.20 on 2026-12-15 13:40
++
++import django.core.validators
++from django.db import migrations, models
++
++
++class Migration(migrations.Migration):
++
++    dependencies = [
++        ("vulnintel", "0002_epss_threshold"),
++    ]
++
++    operations = [
++        migrations.AlterField(
++            model_name="vulnintelconfiguration",
++            name="request_timeout",
++            field=models.PositiveIntegerField(
++                default=60,
++                help_text="Give up on a connection or a read that takes longer than this, and on a whole download that takes five times as long",
++                validators=[
++                    django.core.validators.MinValueValidator(5),
++                    django.core.validators.MaxValueValidator(600),
++                ],
++                verbose_name="Request Timeout (Seconds)",
++            ),
++        ),
++    ]
 diff --git a/ghostwriter/vulnintel/migrations/__init__.py b/ghostwriter/vulnintel/migrations/__init__.py
 new file mode 100644
-index 00000000..e69de29b
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 diff --git a/ghostwriter/vulnintel/models.py b/ghostwriter/vulnintel/models.py
 new file mode 100644
-index 00000000..9cf255aa
+index 0000000000000000000000000000000000000000..24026c987eef4ec4ae349aec5d9984b558b58224
 --- /dev/null
 +++ b/ghostwriter/vulnintel/models.py
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,210 @@
 +"""This contains all the database models for the Vulnerability Intelligence application."""
 +
 +# Standard Libraries
@@ -5996,7 +6299,8 @@ index 00000000..9cf255aa
 +        "Request Timeout (Seconds)",
 +        default=60,
 +        validators=[MinValueValidator(5), MaxValueValidator(600)],
-+        help_text="Give up on a download that takes longer than this",
++        help_text="Give up on a connection or a read that takes longer than this, "
++        "and on a whole download that takes five times as long",
 +    )
 +    epss_threshold = models.FloatField(
 +        "EPSS Threshold",
@@ -6101,7 +6405,7 @@ index 00000000..9cf255aa
 +        return f"{self.cve_id}: {self.epss}"
 diff --git a/ghostwriter/vulnintel/samples.py b/ghostwriter/vulnintel/samples.py
 new file mode 100644
-index 00000000..b0ea2108
+index 0000000000000000000000000000000000000000..b0ea21088ed6de35d9646ca77824ead74b43c3c1
 --- /dev/null
 +++ b/ghostwriter/vulnintel/samples.py
 @@ -0,0 +1,57 @@
@@ -6164,10 +6468,10 @@ index 00000000..b0ea2108
 +}
 diff --git a/ghostwriter/vulnintel/schedule.py b/ghostwriter/vulnintel/schedule.py
 new file mode 100644
-index 00000000..31ff0ac2
+index 0000000000000000000000000000000000000000..6ccecd05d517fed46c31e7a2a980fa6a345aae9b
 --- /dev/null
 +++ b/ghostwriter/vulnintel/schedule.py
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,96 @@
 +"""Keep the Django Q schedule for the refresh job in step with the configuration."""
 +
 +# Standard Libraries
@@ -6206,6 +6510,31 @@ index 00000000..31ff0ac2
 +    return candidate
 +
 +
++def nearest_run(moment, run_at, step):
++    """Return the time on the grid (see ``first_run``) that is nearest to ``moment``."""
++    return first_run(moment - step / 2, run_at, step)
++
++
++def realign_next_run(config=None):
++    """
++    Move the refresh schedule's next run to the nearest configured Run Time, and return the schedule
++    (or None if there is none).
++    """
++    config = config or VulnIntelConfiguration.get_solo()
++    timing = FREQUENCIES.get(config.update_frequency)
++    if timing is None:
++        return None
++    with transaction.atomic():
++        schedule = Schedule.objects.select_for_update().filter(func=REFRESH_TASK).order_by("pk").first()
++        if schedule is None or schedule.next_run is None:
++            return schedule
++        aligned = nearest_run(schedule.next_run, config.run_at, timing[2])
++        if aligned != schedule.next_run:
++            schedule.next_run = aligned
++            schedule.save(update_fields=["next_run"])
++        return schedule
++
++
 +def get_refresh_schedule():
 +    return Schedule.objects.filter(func=REFRESH_TASK).order_by("pk").first()
 +
@@ -6241,10 +6570,10 @@ index 00000000..31ff0ac2
 +        return schedule
 diff --git a/ghostwriter/vulnintel/signals.py b/ghostwriter/vulnintel/signals.py
 new file mode 100644
-index 00000000..cd35992c
+index 0000000000000000000000000000000000000000..5c2a32d43896a426359286fee8b0c8073119e865
 --- /dev/null
 +++ b/ghostwriter/vulnintel/signals.py
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,77 @@
 +"""This contains all the signals used by the Vulnerability Intelligence application."""
 +
 +# Standard Libraries
@@ -6264,11 +6593,13 @@ index 00000000..cd35992c
 +from ghostwriter.reporting.validators import clean_cves
 +from ghostwriter.vulnintel.models import EpssScore, VulnIntelConfiguration
 +from ghostwriter.vulnintel.schedule import sync_schedule
-+from ghostwriter.vulnintel.tasks import LOOKUP_TASK
++from ghostwriter.vulnintel.tasks import LOOKUP_TASK, TASK_TIMEOUT
 +
 +logger = logging.getLogger(__name__)
 +
-+# Saving a finding several times (as the collaborative editor does) queues one lookup per CVE ID
++# Saving a finding several times in a row queues one lookup per CVE ID. Saves made by Django send
++# ``post_save``; saves made through GraphQL (the collaborative editor) arrive as a Hasura event
++# (see ``views.GraphqlFindingCvesChangeEvent``).
 +LOOKUP_CACHE_PREFIX = "vulnintel:epss-lookup:"
 +LOOKUP_DEDUP_SECONDS = 600
 +
@@ -6281,9 +6612,9 @@ index 00000000..cd35992c
 +    sync_schedule(instance)
 +
 +
-+def queue_epss_lookup(instance):
-+    """Queue an EPSS API lookup for CVE IDs on a saved finding that have no stored score yet."""
-+    cves = clean_cves(instance.cves)
++def queue_epss_lookup(cves):
++    """Queue an EPSS API lookup for those of a saved finding's CVE IDs that have no stored score yet."""
++    cves = clean_cves(cves)
 +    if not cves:
 +        return
 +    config = VulnIntelConfiguration.get_solo()
@@ -6301,7 +6632,7 @@ index 00000000..cd35992c
 +        if not fresh:
 +            return
 +        try:
-+            async_task(LOOKUP_TASK, fresh)
++            async_task(LOOKUP_TASK, fresh, q_options={"timeout": TASK_TIMEOUT})
 +        except Exception:  # pylint: disable=broad-exception-caught
 +            # The next scheduled refresh covers these CVE IDs; never fail the finding's save
 +            cache.delete_many([f"{LOOKUP_CACHE_PREFIX}{cve_id}" for cve_id in fresh])
@@ -6313,23 +6644,24 @@ index 00000000..cd35992c
 +@receiver(post_save, sender=Finding)
 +def lookup_finding_cves(sender, instance, raw=False, **kwargs):
 +    if not raw:
-+        queue_epss_lookup(instance)
++        queue_epss_lookup(instance.cves)
 +
 +
 +@receiver(post_save, sender=ReportFindingLink)
 +def lookup_report_finding_cves(sender, instance, raw=False, **kwargs):
 +    if not raw:
-+        queue_epss_lookup(instance)
++        queue_epss_lookup(instance.cves)
 diff --git a/ghostwriter/vulnintel/tasks.py b/ghostwriter/vulnintel/tasks.py
 new file mode 100644
-index 00000000..2214d9cd
+index 0000000000000000000000000000000000000000..5023b078fcc82d4d19662f066d2c8a3742f0d910
 --- /dev/null
 +++ b/ghostwriter/vulnintel/tasks.py
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,263 @@
 +"""Background jobs that keep the local KEV catalog and EPSS scores current."""
 +
 +# Standard Libraries
 +import logging
++from datetime import timedelta
 +from urllib.parse import urlencode
 +
 +# Django Imports
@@ -6351,6 +6683,10 @@ index 00000000..2214d9cd
 +EPSS_API_BATCH = 100
 +# One lookup never asks for more than this many CVE IDs; the next refresh covers the rest
 +EPSS_LOOKUP_LIMIT = 1000
++# Feeds are dated in UTC; allow for clock differences, but no feed is from the day after tomorrow
++MAX_FUTURE_SKEW = timedelta(days=1)
++# How long Django Q lets the queued refresh and lookup tasks run before stopping them (seconds)
++TASK_TIMEOUT = 900
 +
 +KEV_FIELDS = [
 +    "vendor",
@@ -6387,12 +6723,16 @@ index 00000000..2214d9cd
 +
 +def apply_kev(catalog, config):
 +    """Store a parsed KEV catalog, mark entries CISA dropped, and record the run. Returns a summary."""
-+    if config.kev_released_at and catalog.released_at and catalog.released_at < config.kev_released_at:
++    now = timezone.now()
++    if catalog.released_at and catalog.released_at > now + MAX_FUTURE_SKEW:
++        raise FeedError(f"The KEV catalog is dated in the future ({catalog.released_at:%Y-%m-%d %H:%M} UTC)")
++    # A stored date in the future can only be a mistake, and must not block every later catalog
++    stored = config.kev_released_at if config.kev_released_at and config.kev_released_at <= now else None
++    if stored and catalog.released_at and catalog.released_at < stored:
 +        raise FeedError(
 +            f"The KEV catalog ({catalog.released_at:%Y-%m-%d %H:%M} UTC) is older than the stored copy "
-+            f"({config.kev_released_at:%Y-%m-%d %H:%M} UTC)"
++            f"({stored:%Y-%m-%d %H:%M} UTC)"
 +        )
-+    now = timezone.now()
 +    feed_ids = {entry["cve_id"] for entry in catalog.entries}
 +    with transaction.atomic():
 +        before = set(KnownExploitedVulnerability.objects.values_list("cve_id", flat=True))
@@ -6424,11 +6764,14 @@ index 00000000..2214d9cd
 +    Store parsed EPSS scores for the CVE IDs in ``wanted``, drop scores no finding references any more,
 +    and record the run. Returns a summary.
 +    """
-+    if config.epss_score_date and scores.score_date < config.epss_score_date:
-+        raise FeedError(
-+            f"The EPSS scores ({scores.score_date}) are older than the stored ones ({config.epss_score_date})"
-+        )
 +    now = timezone.now()
++    today = now.date()
++    if scores.score_date > today + MAX_FUTURE_SKEW:
++        raise FeedError(f"The EPSS scores are dated in the future ({scores.score_date})")
++    # A stored date in the future can only be a mistake, and must not block every later file
++    stored_date = config.epss_score_date if config.epss_score_date and config.epss_score_date <= today else None
++    if stored_date and scores.score_date < stored_date:
++        raise FeedError(f"The EPSS scores ({scores.score_date}) are older than the stored ones ({stored_date})")
 +    with transaction.atomic():
 +        EpssScore.objects.bulk_create(
 +            [
@@ -6447,7 +6790,9 @@ index 00000000..2214d9cd
 +            update_fields=EPSS_FIELDS,
 +            batch_size=500,
 +        )
-+        pruned, _ = EpssScore.objects.exclude(cve_id__in=wanted).delete()
++        # Findings may have gained CVE IDs (and a lookup stored their scores) since the download
++        # started, so decide what is unreferenced from the findings as they are now
++        pruned, _ = EpssScore.objects.exclude(cve_id__in=wanted | referenced_cves()).delete()
 +        stored = EpssScore.objects.count()
 +    _save_status(
 +        config,
@@ -6511,10 +6856,29 @@ index 00000000..2214d9cd
 +            errors.append(f"{label}: unexpected error ({exception.__class__.__name__}: {exception})")
 +
 +    _save_status(config, last_run_at=timezone.now(), last_error="\n".join(errors))
++    realign_schedule()
 +    summary = "; ".join(results + errors)
 +    if errors and not results:
 +        raise RuntimeError(summary)
 +    return summary
++
++
++def realign_schedule():
++    """
++    Put the refresh schedule's next run back on the configured Run Time.
++
++    The scheduler sets the next run to "now plus the interval" each time it queues a refresh, so
++    without this every run would start a little later than the one before, and one late run (after
++    an outage, say) would move all the following ones.
++    """
++    # Imported here because the schedule module needs REFRESH_TASK from this one
++    from ghostwriter.vulnintel.schedule import realign_next_run  # pylint: disable=import-outside-toplevel
++
++    try:
++        realign_next_run()
++    except Exception:  # pylint: disable=broad-exception-caught
++        # A late next run is harmless; a refresh must not fail over it
++        logger.exception("Could not realign the vulnerability intelligence refresh schedule")
 +
 +
 +def lookup_epss_scores(cve_ids):
@@ -6535,7 +6899,8 @@ index 00000000..2214d9cd
 +    for start in range(0, len(missing), EPSS_API_BATCH):
 +        batch = missing[start : start + EPSS_API_BATCH]
 +        url = f"{config.epss_api_url}?{urlencode({'cve': ','.join(batch)})}"
-+        found.update(parse_epss_api(download(url, config.request_timeout, config.max_download_bytes)))
++        answer = download(url, config.request_timeout, config.max_download_bytes)
++        found.update(parse_epss_api(answer, wanted=set(batch)))
 +
 +    now = timezone.now()
 +    # ``ignore_conflicts`` keeps a score a concurrent refresh stored from the daily file
@@ -6557,7 +6922,7 @@ index 00000000..2214d9cd
 +    return f"EPSS lookup: {len(found)} of {len(missing)} CVE IDs scored"
 diff --git a/ghostwriter/vulnintel/templates/vulnintel/admin_change_form.html b/ghostwriter/vulnintel/templates/vulnintel/admin_change_form.html
 new file mode 100644
-index 00000000..3b009641
+index 0000000000000000000000000000000000000000..3b0096414c010209da8447f905e9ff82cb5cddff
 --- /dev/null
 +++ b/ghostwriter/vulnintel/templates/vulnintel/admin_change_form.html
 @@ -0,0 +1,33 @@
@@ -6596,7 +6961,7 @@ index 00000000..3b009641
 +{% endblock %}
 diff --git a/ghostwriter/vulnintel/templates/vulnintel/snippets/cve_badges.html b/ghostwriter/vulnintel/templates/vulnintel/snippets/cve_badges.html
 new file mode 100644
-index 00000000..27f031a4
+index 0000000000000000000000000000000000000000..27f031a4db8d702b81547e22c79c8e8818073d42
 --- /dev/null
 +++ b/ghostwriter/vulnintel/templates/vulnintel/snippets/cve_badges.html
 @@ -0,0 +1,20 @@
@@ -6622,10 +6987,10 @@ index 00000000..27f031a4
 +{% endfor %}
 diff --git a/ghostwriter/vulnintel/templatetags/__init__.py b/ghostwriter/vulnintel/templatetags/__init__.py
 new file mode 100644
-index 00000000..e69de29b
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 diff --git a/ghostwriter/vulnintel/templatetags/vulnintel_tags.py b/ghostwriter/vulnintel/templatetags/vulnintel_tags.py
 new file mode 100644
-index 00000000..aa467803
+index 0000000000000000000000000000000000000000..aa4678034c1803d7ea5b9a106fe6232cce1168f7
 --- /dev/null
 +++ b/ghostwriter/vulnintel/templatetags/vulnintel_tags.py
 @@ -0,0 +1,125 @@
@@ -6756,10 +7121,10 @@ index 00000000..aa467803
 +    return format_html('<span class="finding-intel-summary">{}</span>', mark_safe(" ".join(badges)))
 diff --git a/ghostwriter/vulnintel/tests/__init__.py b/ghostwriter/vulnintel/tests/__init__.py
 new file mode 100644
-index 00000000..e69de29b
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 diff --git a/ghostwriter/vulnintel/tests/fixtures.py b/ghostwriter/vulnintel/tests/fixtures.py
 new file mode 100644
-index 00000000..1298dc20
+index 0000000000000000000000000000000000000000..1298dc20f0f1e5fc16b10ebacf9dcc7287290a57
 --- /dev/null
 +++ b/ghostwriter/vulnintel/tests/fixtures.py
 @@ -0,0 +1,57 @@
@@ -6822,10 +7187,10 @@ index 00000000..1298dc20
 +    ).encode()
 diff --git a/ghostwriter/vulnintel/tests/test_admin_and_commands.py b/ghostwriter/vulnintel/tests/test_admin_and_commands.py
 new file mode 100644
-index 00000000..48d73122
+index 0000000000000000000000000000000000000000..7a4f0671a2f7c72d994a221128eca18c325555bf
 --- /dev/null
 +++ b/ghostwriter/vulnintel/tests/test_admin_and_commands.py
-@@ -0,0 +1,167 @@
+@@ -0,0 +1,182 @@
 +"""Tests for the configuration page, the read-only lists, and the management commands."""
 +
 +# Standard Libraries
@@ -6841,10 +7206,10 @@ index 00000000..48d73122
 +from django.urls import reverse
 +
 +# Ghostwriter Libraries
-+from ghostwriter.factories import AdminFactory, FindingFactory, MgrFactory
++from ghostwriter.factories import AdminFactory, FindingFactory, MgrFactory, UserFactory
 +from ghostwriter.vulnintel import feeds
 +from ghostwriter.vulnintel.models import EpssScore, KnownExploitedVulnerability, VulnIntelConfiguration
-+from ghostwriter.vulnintel.tasks import REFRESH_TASK
++from ghostwriter.vulnintel.tasks import REFRESH_TASK, TASK_TIMEOUT
 +from ghostwriter.vulnintel.tests.fixtures import epss_document, kev_document, kev_entry
 +
 +PASSWORD = "SuperNaturalReporting!"
@@ -6912,7 +7277,7 @@ index 00000000..48d73122
 +        config.enable_epss = True
 +        config.save()
 +        response = self.client.post(self.refresh_url, follow=True)
-+        async_task.assert_called_once_with(REFRESH_TASK)
++        async_task.assert_called_once_with(REFRESH_TASK, q_options={"timeout": TASK_TIMEOUT})
 +        self.assertContains(response, "Refresh queued")
 +
 +    @mock.patch("ghostwriter.vulnintel.admin.async_task")
@@ -6927,7 +7292,22 @@ index 00000000..48d73122
 +        self.client.logout()
 +        self.client.login(username=self.manager.username, password=PASSWORD)
 +        response = self.client.post(self.refresh_url)
-+        self.assertNotEqual(response.status_code, 200)
++        self.assertEqual(response.status_code, 302)
++        self.assertIn("/login/", response["Location"])
++        async_task.assert_not_called()
++
++    @mock.patch("ghostwriter.vulnintel.admin.async_task")
++    def test_refresh_needs_permission_to_change_the_settings(self, async_task):
++        # Staff who can open the admin site but may not change this page
++        staff = UserFactory(password=PASSWORD)
++        # Saving a user sets is_staff from the role, so set it underneath
++        type(staff).objects.filter(pk=staff.pk).update(is_staff=True)
++        config = VulnIntelConfiguration.get_solo()
++        config.enable_epss = True
++        config.save()
++        self.client.logout()
++        self.client.login(username=staff.username, password=PASSWORD)
++        self.assertEqual(self.client.post(self.refresh_url).status_code, 403)
 +        async_task.assert_not_called()
 +
 +    def test_kev_and_epss_lists_are_read_only(self):
@@ -6995,7 +7375,7 @@ index 00000000..48d73122
 +                call_command("refresh_vuln_intel")
 diff --git a/ghostwriter/vulnintel/tests/test_context.py b/ghostwriter/vulnintel/tests/test_context.py
 new file mode 100644
-index 00000000..013b028a
+index 0000000000000000000000000000000000000000..013b028ae28e6400244747bbc54cbf4ea9e4f764
 --- /dev/null
 +++ b/ghostwriter/vulnintel/tests/test_context.py
 @@ -0,0 +1,249 @@
@@ -7250,48 +7630,34 @@ index 00000000..013b028a
 +                lookup.finding_context(finding.cve_ids)
 diff --git a/ghostwriter/vulnintel/tests/test_feeds.py b/ghostwriter/vulnintel/tests/test_feeds.py
 new file mode 100644
-index 00000000..60c3b853
+index 0000000000000000000000000000000000000000..2243a6a6464b0f84a1f147ff1a466badaa657dec
 --- /dev/null
 +++ b/ghostwriter/vulnintel/tests/test_feeds.py
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,406 @@
 +"""Tests for downloading and parsing the KEV and EPSS feeds."""
 +
 +# Standard Libraries
++import gzip
++import json
++import threading
++import time
++import tracemalloc
 +from datetime import date, datetime, timezone
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 +from unittest import mock
++from urllib.parse import urlsplit
 +
 +# Django Imports
 +from django.test import SimpleTestCase
 +
 +# 3rd Party Libraries
 +import requests
++from requests.adapters import HTTPAdapter
 +
 +# Ghostwriter Libraries
 +from ghostwriter.vulnintel import feeds
-+from ghostwriter.vulnintel.feeds import FeedError, download, parse_epss, parse_epss_api, parse_kev
++from ghostwriter.vulnintel.feeds import FeedError, display_url, download, gunzip, parse_epss, parse_epss_api, parse_kev
 +from ghostwriter.vulnintel.tests.fixtures import epss_api_document, epss_document, kev_document, kev_entry
-+
-+
-+class FakeResponse:
-+    def __init__(self, body=b"", url="https://example.com/feed", headers=None, status=200):
-+        self.body = body
-+        self.url = url
-+        self.headers = headers or {}
-+        self.status = status
-+
-+    def __enter__(self):
-+        return self
-+
-+    def __exit__(self, *args):
-+        return False
-+
-+    def raise_for_status(self):
-+        if self.status >= 400:
-+            raise requests.HTTPError(f"{self.status} Error")
-+
-+    def iter_content(self, chunk_size=1):
-+        for start in range(0, len(self.body), chunk_size):
-+            yield self.body[start : start + chunk_size]
 +
 +
 +@mock.patch.object(feeds, "MIN_KEV_ENTRIES", 2)
@@ -7354,6 +7720,26 @@ index 00000000..60c3b853
 +            )
 +            self.assertEqual(catalog.released_at, datetime(2026, 11, 20, 17, 48, 39, microsecond, tzinfo=timezone.utc))
 +
++    def test_skips_overlong_ids_and_strips_nul_characters(self):
++        catalog = parse_kev(
++            kev_document(
++                [
++                    kev_entry("CVE-2021-44228", vendorProject="Apa\x00che", notes="a\x00b"),
++                    kev_entry("CVE-2014-0160"),
++                    kev_entry("CVE-2021-" + "9" * 40),
++                    kev_entry("CVE-２０２１-４４２２８"),
++                ]
++            )
++        )
++        self.assertEqual([entry["cve_id"] for entry in catalog.entries], ["CVE-2021-44228", "CVE-2014-0160"])
++        self.assertEqual(catalog.skipped, 2)
++        self.assertEqual(catalog.entries[0]["vendor"], "Apache")
++        self.assertEqual(catalog.entries[0]["notes"], "ab")
++
++    def test_deeply_nested_json_is_a_feed_error(self):
++        with self.assertRaisesMessage(FeedError, "not valid JSON"):
++            parse_kev(b"[" * 200000)
++
 +    def test_tolerates_missing_release_date(self):
 +        catalog = parse_kev(
 +            kev_document([kev_entry("CVE-2021-44228"), kev_entry("CVE-2014-0160")], released="not a date")
@@ -7409,6 +7795,44 @@ index 00000000..60c3b853
 +        rows = [(f"CVE-2020-{n:05d}", "0.1", "0.5") for n in range(5000)]
 +        with self.assertRaisesMessage(FeedError, "larger than"):
 +            parse_epss(epss_document(rows), max_bytes=1024 * 1024 // 16)
++        with self.assertRaisesMessage(FeedError, "larger than"):
++            parse_epss(epss_document(rows, compress=False), max_bytes=1024 * 1024 // 16)
++
++    def test_a_file_with_no_line_breaks_cannot_pass_the_size_limit(self):
++        # 200 MB of one repeated byte compresses to about 200 KB and is a single "line"
++        bomb = gzip.compress(b"#" * (200 * 1024 * 1024), compresslevel=1)
++        self.assertLess(len(bomb), 2 * 1024 * 1024)
++        tracemalloc.start()
++        try:
++            with self.assertRaisesMessage(FeedError, "larger than the 1 MB limit"):
++                parse_epss(bomb, max_bytes=1024 * 1024)
++            _, peak = tracemalloc.get_traced_memory()
++        finally:
++            tracemalloc.stop()
++        self.assertLess(peak, 16 * 1024 * 1024, "the whole file was decompressed before the limit applied")
++
++    def test_gunzip_stops_at_the_limit(self):
++        data = gzip.compress(b"x" * 4096)
++        self.assertEqual(gunzip(data, 4096, "file"), b"x" * 4096)
++        with self.assertRaisesMessage(FeedError, "larger than"):
++            gunzip(data, 4095, "file")
++        with self.assertRaisesMessage(FeedError, "could not be decompressed"):
++            gunzip(data[:-8], 8192, "file")
++
++    def test_impossible_score_date_is_a_feed_error(self):
++        with self.assertRaisesMessage(FeedError, "impossible score date"):
++            parse_epss(b"#model_version:v1,score_date:2026-13-45T00:00:00Z\ncve,epss,percentile\n")
++
++    def test_oversized_field_is_a_feed_error(self):
++        data = b"#model_version:v1,score_date:2026-11-22T00:00:00Z\ncve,epss,percentile\n" + b"x" * 200000 + b",1,1\n"
++        with self.assertRaisesMessage(FeedError, "not valid CSV"):
++            parse_epss(data)
++
++    def test_ignores_overlong_and_non_ascii_ids(self):
++        rows = self.rows + [("CVE-2021-" + "9" * 40, "0.1", "0.1"), ("CVE-２０２１-４４２２８", "0.1", "0.1")]
++        scores = parse_epss(epss_document(rows))
++        self.assertEqual(scores.total_rows, len(rows))
++        self.assertEqual(set(scores.scores), {cve_id for cve_id, _, _ in self.rows})
 +
 +
 +class ParseEpssApiTests(SimpleTestCase):
@@ -7423,52 +7847,205 @@ index 00000000..60c3b853
 +        )
 +        self.assertEqual(scores, {"CVE-2021-44228": (0.99999, 1.0, date(2026, 11, 22))})
 +
++    def test_keeps_only_the_ids_asked_for(self):
++        answer = epss_api_document(
++            [("CVE-2021-44228", "0.9", "0.9", "2026-11-22"), ("CVE-1999-0001", "0.5", "0.5", "2026-11-22")]
++        )
++        self.assertEqual(set(parse_epss_api(answer)), {"CVE-2021-44228", "CVE-1999-0001"})
++        self.assertEqual(set(parse_epss_api(answer, wanted={"CVE-2021-44228"})), {"CVE-2021-44228"})
++
 +    def test_rejects_errors(self):
-+        for data in (epss_api_document([], status="ERROR"), b"not json"):
++        for data in (epss_api_document([], status="ERROR"), b"not json", b"[" * 200000):
 +            with self.assertRaises(FeedError):
 +                parse_epss_api(data)
++        self.assertEqual(parse_epss_api(json.dumps({"status": "OK", "data": {"cve": "x"}}).encode()), {})
++
++
++class FeedHandler(BaseHTTPRequestHandler):
++    """Serves the canned answers in ``server.routes`` and records each request."""
++
++    protocol_version = "HTTP/1.1"
++
++    def do_GET(self):  # noqa: N802
++        self.server.requests.append((self.path, dict(self.headers)))
++        status, headers, body = self.server.routes.get(urlsplit(self.path).path, (404, {}, b"not found"))
++        self.send_response(status)
++        for name, value in headers.items():
++            self.send_header(name, value)
++        if callable(body):
++            # A body sent piece by piece, with no length: the connection closes at the end
++            self.send_header("Connection", "close")
++            self.end_headers()
++            try:
++                for piece in body():
++                    self.wfile.write(piece)
++                    self.wfile.flush()
++            except OSError:
++                pass  # the client gave up, as the test expects
++            self.close_connection = True
++            return
++        self.send_header("Content-Length", str(len(body)))
++        self.end_headers()
++        self.wfile.write(body)
++
++    def log_message(self, *args):
++        pass
++
++
++class ToLocalServer(HTTPAdapter):
++    """Sends every request to the local test server, whatever HTTPS host the code asked for."""
++
++    def __init__(self, port):
++        super().__init__()
++        self.port = port
++
++    def send(self, request, **kwargs):
++        parts = urlsplit(request.url)
++        request.url = f"http://127.0.0.1:{self.port}{parts.path}" + (f"?{parts.query}" if parts.query else "")
++        return super().send(request, **kwargs)
 +
 +
 +class DownloadTests(SimpleTestCase):
-+    @mock.patch("ghostwriter.vulnintel.feeds.requests.get")
-+    def test_returns_body_with_verified_tls(self, get):
-+        get.return_value = FakeResponse(b"payload")
-+        self.assertEqual(download("https://example.com/feed", 30, 1024), b"payload")
-+        _, kwargs = get.call_args
++    """``download`` against a real HTTP server, so redirects, streaming and encodings are the real thing."""
++
++    @classmethod
++    def setUpClass(cls):
++        super().setUpClass()
++        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), FeedHandler)
++        cls.server.daemon_threads = True
++        cls.server.routes = {}
++        cls.server.requests = []
++        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
++
++    @classmethod
++    def tearDownClass(cls):
++        cls.server.shutdown()
++        cls.server.server_close()
++        super().tearDownClass()
++
++    def setUp(self):
++        self.server.requests.clear()
++        self.server.routes.clear()
++        self.server.routes.update(
++            {
++                "/feed": (200, {}, b"payload"),
++                "/big": (200, {}, b"x" * 4096),
++                "/big-unannounced": (200, {}, lambda: [b"x" * 1024] * 8),
++                "/error": (503, {}, b"down"),
++                "/moved": (302, {"Location": "/feed"}, b""),
++                "/moved-elsewhere": (301, {"Location": "https://cdn.example.net/feed"}, b""),
++                "/moved-to-http": (302, {"Location": "http://feed.example.com/feed"}, b""),
++                "/loop": (302, {"Location": "/loop"}, b""),
++                "/gzip": (200, {"Content-Encoding": "gzip"}, gzip.compress(b"payload")),
++                "/gzip-bomb": (200, {"Content-Encoding": "gzip"}, gzip.compress(b"0" * (8 * 1024 * 1024))),
++                "/brotli": (200, {"Content-Encoding": "br"}, b"payload"),
++            }
++        )
++
++        real_session = requests.Session
++
++        def session():
++            local = real_session()
++            local.trust_env = False
++            local.mount("https://", ToLocalServer(self.server.server_address[1]))
++            return local
++
++        patcher = mock.patch.object(feeds.requests, "Session", session)
++        patcher.start()
++        self.addCleanup(patcher.stop)
++
++    def paths(self):
++        return [path for path, _ in self.server.requests]
++
++    def test_returns_the_body(self):
++        self.assertEqual(download("https://feed.example.com/feed", 30, 1024), b"payload")
++        _, headers = self.server.requests[0]
++        self.assertEqual(headers["Accept-Encoding"], "identity")
++        self.assertIn("Ghostwriter", headers["User-Agent"])
++
++    def test_verifies_tls_and_honours_the_environment(self):
++        with mock.patch.object(feeds.requests, "Session") as session_class:
++            session = session_class.return_value.__enter__.return_value
++            session.get.side_effect = requests.ConnectionError("unreachable")
++            with self.assertRaises(FeedError):
++                download("https://feed.example.com/feed", 30, 1024)
++        _, kwargs = session.get.call_args
 +        self.assertEqual(kwargs["timeout"], 30)
 +        self.assertTrue(kwargs["stream"])
++        self.assertFalse(kwargs["allow_redirects"])
 +        self.assertNotIn("verify", kwargs)
++        self.assertNotIn("proxies", kwargs)
 +
-+    @mock.patch("ghostwriter.vulnintel.feeds.requests.get")
-+    def test_refuses_large_downloads(self, get):
-+        get.return_value = FakeResponse(b"x" * 2048)
++    def test_refuses_large_downloads(self):
 +        with self.assertRaisesMessage(FeedError, "larger than"):
-+            download("https://example.com/feed", 30, 1024)
-+        get.return_value = FakeResponse(b"", headers={"Content-Length": "999999"})
++            download("https://feed.example.com/big", 30, 1024)
 +        with self.assertRaisesMessage(FeedError, "larger than"):
-+            download("https://example.com/feed", 30, 1024)
++            download("https://feed.example.com/big-unannounced", 30, 2048)
 +
-+    @mock.patch("ghostwriter.vulnintel.feeds.requests.get")
-+    def test_refuses_redirect_away_from_https(self, get):
-+        get.return_value = FakeResponse(b"payload", url="http://example.com/feed")
++    def test_follows_https_redirects(self):
++        self.assertEqual(download("https://feed.example.com/moved", 30, 1024), b"payload")
++        self.assertEqual(download("https://feed.example.com/moved-elsewhere", 30, 1024), b"payload")
++        self.assertEqual(self.paths(), ["/moved", "/feed", "/moved-elsewhere", "/feed"])
++
++    def test_never_follows_a_redirect_to_plain_http(self):
 +        with self.assertRaisesMessage(FeedError, "non-HTTPS"):
-+            download("https://example.com/feed", 30, 1024)
++            download("https://feed.example.com/moved-to-http", 30, 1024)
++        # The plain-HTTP address was never requested
++        self.assertEqual(self.paths(), ["/moved-to-http"])
++        with self.assertRaisesMessage(FeedError, "non-HTTPS"):
++            download("http://feed.example.com/feed", 30, 1024)
++        self.assertEqual(self.paths(), ["/moved-to-http"])
 +
-+    @mock.patch("ghostwriter.vulnintel.feeds.requests.get")
-+    def test_wraps_request_errors(self, get):
-+        get.side_effect = requests.ConnectionError("unreachable")
-+        with self.assertRaisesMessage(FeedError, "Could not download"):
-+            download("https://example.com/feed", 30, 1024)
-+        get.side_effect = None
-+        get.return_value = FakeResponse(status=503)
-+        with self.assertRaisesMessage(FeedError, "503"):
-+            download("https://example.com/feed", 30, 1024)
++    def test_gives_up_on_redirect_loops(self):
++        with self.assertRaisesMessage(FeedError, "redirected more than"):
++            download("https://feed.example.com/loop", 30, 1024)
++        self.assertEqual(len(self.paths()), feeds.MAX_REDIRECTS + 1)
++
++    def test_transport_compression_stays_under_the_limit(self):
++        self.assertEqual(download("https://feed.example.com/gzip", 30, 1024), b"payload")
++        with self.assertRaisesMessage(FeedError, "larger than"):
++            download("https://feed.example.com/gzip-bomb", 30, 1024 * 1024)
++        with self.assertRaisesMessage(FeedError, "unsupported encoding"):
++            download("https://feed.example.com/brotli", 30, 1024)
++
++    @mock.patch.object(feeds, "DOWNLOAD_TIMEOUT_FACTOR", 1)
++    def test_a_trickling_server_cannot_hold_the_download_open(self):
++        def trickle():
++            for _ in range(100):
++                time.sleep(0.2)
++                yield b"x"
++
++        self.server.routes["/slow"] = (200, {}, trickle)
++        started = time.monotonic()
++        with self.assertRaisesMessage(FeedError, "did not finish downloading in 1 seconds"):
++            download("https://feed.example.com/slow", 1, 1024)
++        self.assertLess(time.monotonic() - started, 5)
++
++    def test_wraps_request_errors(self):
++        with self.assertRaisesMessage(FeedError, "HTTP 503"):
++            download("https://feed.example.com/error", 30, 1024)
++        with mock.patch.object(feeds.requests, "Session") as session_class:
++            session_class.return_value.__enter__.return_value.get.side_effect = requests.ConnectionError("unreachable")
++            with self.assertRaisesMessage(
++                FeedError, "Could not download https://feed.example.com/feed: ConnectionError"
++            ):
++                download("https://feed.example.com/feed", 30, 1024)
++
++    def test_messages_leave_out_credentials_and_query_strings(self):
++        url = "https://user:hunter2@feed.example.com/error?token=s3cret"
++        self.assertEqual(display_url(url), "https://feed.example.com/error")
++        self.assertEqual(display_url("https://feed.example.com:8443/a/b#c"), "https://feed.example.com:8443/a/b")
++        for path in ("/error", "/big", "/loop", "/moved-to-http"):
++            with self.assertRaises(FeedError) as caught:
++                download(f"https://user:hunter2@feed.example.com{path}?token=s3cret", 30, 1024)
++            self.assertNotIn("hunter2", str(caught.exception))
++            self.assertNotIn("s3cret", str(caught.exception))
 diff --git a/ghostwriter/vulnintel/tests/test_schedule.py b/ghostwriter/vulnintel/tests/test_schedule.py
 new file mode 100644
-index 00000000..81943bcc
+index 0000000000000000000000000000000000000000..59497395df2d210e4bf94c6c3b5b0adc14dc61c2
 --- /dev/null
 +++ b/ghostwriter/vulnintel/tests/test_schedule.py
-@@ -0,0 +1,163 @@
+@@ -0,0 +1,236 @@
 +"""Tests for keeping the refresh schedule in step with the configuration, and for the lookup signal."""
 +
 +# Standard Libraries
@@ -7478,7 +8055,9 @@ index 00000000..81943bcc
 +
 +# Django Imports
 +from django.core.cache import cache
++from django.conf import settings
 +from django.test import TestCase, override_settings
++from django.urls import reverse
 +
 +# 3rd Party Libraries
 +from django_q.models import Schedule
@@ -7488,7 +8067,9 @@ index 00000000..81943bcc
 +from ghostwriter.home.django_q_policy import validate_schedule
 +from ghostwriter.vulnintel.models import EpssScore, VulnIntelConfiguration
 +from ghostwriter.vulnintel.schedule import SCHEDULE_NAME, first_run, get_refresh_schedule, sync_schedule
-+from ghostwriter.vulnintel.tasks import LOOKUP_TASK, REFRESH_TASK
++from ghostwriter.vulnintel.tasks import LOOKUP_TASK, REFRESH_TASK, TASK_TIMEOUT
++
++LOOKUP_OPTIONS = {"q_options": {"timeout": TASK_TIMEOUT}}
 +
 +UTC = dt_timezone.utc
 +NOW = datetime(2026, 11, 22, 15, 0, tzinfo=UTC)
@@ -7592,13 +8173,13 @@ index 00000000..81943bcc
 +        EpssScore.objects.create(cve_id="CVE-2014-0160", epss="0.5", percentile="0.5", score_date="2026-11-01")
 +        with self.captureOnCommitCallbacks(execute=True):
 +            FindingFactory(cves=["CVE-2021-44228", "CVE-2014-0160"])
-+        async_task.assert_called_once_with(LOOKUP_TASK, ["CVE-2021-44228"])
++        async_task.assert_called_once_with(LOOKUP_TASK, ["CVE-2021-44228"], **LOOKUP_OPTIONS)
 +
 +    def test_report_findings_queue_lookups_too(self, async_task):
 +        configure(enable_epss=True)
 +        with self.captureOnCommitCallbacks(execute=True):
 +            ReportFindingLinkFactory(cves=["CVE-2023-4966"])
-+        async_task.assert_called_once_with(LOOKUP_TASK, ["CVE-2023-4966"])
++        async_task.assert_called_once_with(LOOKUP_TASK, ["CVE-2023-4966"], **LOOKUP_OPTIONS)
 +
 +    def test_no_lookup_when_disabled_or_nothing_new(self, async_task):
 +        configure(enable_epss=False)
@@ -7618,7 +8199,7 @@ index 00000000..81943bcc
 +            finding.cves = ["CVE-2021-44228"]
 +            with self.captureOnCommitCallbacks(execute=True):
 +                finding.save()
-+        async_task.assert_called_once_with(LOOKUP_TASK, ["CVE-2021-44228"])
++        async_task.assert_called_once_with(LOOKUP_TASK, ["CVE-2021-44228"], **LOOKUP_OPTIONS)
 +
 +    def test_queue_failure_does_not_break_the_save(self, async_task):
 +        configure(enable_epss=True)
@@ -7632,20 +8213,93 @@ index 00000000..81943bcc
 +        with self.captureOnCommitCallbacks(execute=True):
 +            finding.save()
 +        self.assertEqual(async_task.call_count, 3)
++
++
++@mock.patch("ghostwriter.vulnintel.signals.async_task")
++class CvesChangeEventTests(TestCase):
++    """
++    The collaborative editor saves findings through GraphQL, which sends no ``post_save`` signal;
++    Hasura reports those inserts and CVE ID changes to this webhook instead.
++    """
++
++    @classmethod
++    def setUpTestData(cls):
++        cls.uri = reverse("api:graphql_finding_cves_change_event")
++
++    def setUp(self):
++        cache.clear()
++        configure(enable_epss=True)
++
++    def post(self, operation, old, new, secret=None):
++        # The lookup is queued when the transaction commits; a test's transaction never does
++        with self.captureOnCommitCallbacks(execute=True):
++            return self.client.post(
++                self.uri,
++                content_type="application/json",
++                data={"event": {"op": operation, "data": {"old": old, "new": new}}},
++                HTTP_HASURA_ACTION_SECRET=settings.HASURA_ACTION_SECRET if secret is None else secret,
++            )
++
++    def test_changed_cves_queue_a_lookup(self, async_task):
++        response = self.post("UPDATE", {"id": 1, "cves": []}, {"id": 1, "cves": ["CVE-2024-3400"]})
++        self.assertEqual(response.status_code, 200)
++        async_task.assert_called_once_with(LOOKUP_TASK, ["CVE-2024-3400"], **LOOKUP_OPTIONS)
++
++    def test_new_findings_queue_a_lookup(self, async_task):
++        self.post("INSERT", None, {"id": 2, "cves": ["CVE-2024-3400", "not a cve"]})
++        async_task.assert_called_once_with(LOOKUP_TASK, ["CVE-2024-3400"], **LOOKUP_OPTIONS)
++
++    def test_unchanged_or_empty_cves_queue_nothing(self, async_task):
++        self.post("UPDATE", {"id": 1, "cves": ["CVE-2024-3400"]}, {"id": 1, "cves": ["CVE-2024-3400"]})
++        self.post("UPDATE", {"id": 1, "cves": ["CVE-2024-3400"]}, {"id": 1, "cves": []})
++        self.post("INSERT", None, {"id": 3})
++        self.post("INSERT", None, {"id": 4, "cves": {"not": "a list"}})
++        async_task.assert_not_called()
++
++    def test_scored_cves_and_a_disabled_source_queue_nothing(self, async_task):
++        EpssScore.objects.create(cve_id="CVE-2024-3400", epss="0.9", percentile="0.9", score_date="2026-11-01")
++        self.post("INSERT", None, {"id": 2, "cves": ["CVE-2024-3400"]})
++        configure(enable_epss=False)
++        self.post("INSERT", None, {"id": 2, "cves": ["CVE-2023-4966"]})
++        async_task.assert_not_called()
++
++    def test_a_django_save_and_its_event_queue_one_lookup(self, async_task):
++        # Hasura's trigger fires for rows Django writes too
++        with self.captureOnCommitCallbacks(execute=True):
++            finding = FindingFactory(cves=["CVE-2024-3400"])
++        self.post("INSERT", None, {"id": finding.id, "cves": ["CVE-2024-3400"]})
++        async_task.assert_called_once()
++
++    def test_requires_the_action_secret(self, async_task):
++        response = self.post("INSERT", None, {"id": 2, "cves": ["CVE-2024-3400"]}, secret="wrong")
++        self.assertEqual(response.status_code, 403)
++        self.assertEqual(self.client.get(self.uri).status_code, 400)
++        async_task.assert_not_called()
++
++    def test_the_trigger_is_in_the_hasura_metadata(self, async_task):
++        tables = settings.ROOT_DIR / "hasura-docker" / "metadata" / "databases" / "default" / "tables"
++        for name in ("public_reporting_finding.yaml", "public_reporting_reportfindinglink.yaml"):
++            text = (tables / name).read_text()
++            self.assertIn("/event/finding/cves'", text, name)
++            self.assertIn("          - cves\n    retry_conf:", text, name)
 diff --git a/ghostwriter/vulnintel/tests/test_tasks.py b/ghostwriter/vulnintel/tests/test_tasks.py
 new file mode 100644
-index 00000000..564a7f64
+index 0000000000000000000000000000000000000000..a7552c847d1ba5b0f6c20e9f1aa9a4429d140305
 --- /dev/null
 +++ b/ghostwriter/vulnintel/tests/test_tasks.py
-@@ -0,0 +1,262 @@
+@@ -0,0 +1,385 @@
 +"""Tests for the jobs that refresh the KEV catalog and EPSS scores."""
 +
 +# Standard Libraries
-+from datetime import date, datetime, timezone
++from datetime import date, datetime, time, timedelta, timezone
 +from unittest import mock
 +
 +# Django Imports
 +from django.test import TestCase
++from django.utils import timezone as django_timezone
++
++# 3rd Party Libraries
++from django_q.models import Schedule
 +
 +# Ghostwriter Libraries
 +from ghostwriter.factories import FindingFactory, ReportFindingLinkFactory
@@ -7653,6 +8307,8 @@ index 00000000..564a7f64
 +from ghostwriter.vulnintel.feeds import FeedError
 +from ghostwriter.vulnintel.models import EpssScore, KnownExploitedVulnerability, VulnIntelConfiguration
 +from ghostwriter.vulnintel.tasks import (
++    REFRESH_TASK,
++    apply_epss,
 +    lookup_epss_scores,
 +    referenced_cves,
 +    refresh_epss,
@@ -7727,6 +8383,27 @@ index 00000000..564a7f64
 +            )
 +        self.assertFalse(KnownExploitedVulnerability.objects.filter(cve_id="CVE-2023-4966").exists())
 +
++    def test_refuses_a_catalog_dated_in_the_future(self):
++        config = configure(enable_kev=True)
++        future = (django_timezone.now() + timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
++        with self.assertRaisesMessage(FeedError, "dated in the future"):
++            refresh_kev(
++                config, kev_document([kev_entry("CVE-2021-44228"), kev_entry("CVE-2014-0160")], released=future)
++            )
++        self.assertFalse(KnownExploitedVulnerability.objects.exists())
++        config.refresh_from_db()
++        self.assertIsNone(config.kev_released_at)
++
++    def test_a_stored_future_date_does_not_block_later_catalogs(self):
++        # A date stored before future dates were refused, or set by hand
++        config = configure(enable_kev=True)
++        VulnIntelConfiguration.objects.update(kev_released_at=django_timezone.now() + timedelta(days=3650))
++        config.refresh_from_db()
++        refresh_kev(config, kev_document([kev_entry("CVE-2021-44228"), kev_entry("CVE-2014-0160")]))
++        config.refresh_from_db()
++        self.assertEqual(config.kev_released_at.date(), date(2026, 11, 20))
++        self.assertEqual(KnownExploitedVulnerability.objects.count(), 2)
++
 +    def test_bad_download_keeps_stored_data(self):
 +        config = configure(enable_kev=True)
 +        refresh_kev(config, kev_document([kev_entry("CVE-2021-44228"), kev_entry("CVE-2014-0160")]))
@@ -7783,6 +8460,31 @@ index 00000000..564a7f64
 +        with self.assertRaisesMessage(FeedError, "older than the stored ones"):
 +            refresh_epss(config, epss_document([(c, "0.1", "0.1") for c, _, _ in self.rows], score_date="2026-11-01"))
 +        self.assertEqual(EpssScore.objects.get(cve_id="CVE-2021-44228").epss, 0.99999)
++
++    def test_refuses_scores_dated_in_the_future(self):
++        config = configure(enable_epss=True)
++        future = (django_timezone.now().date() + timedelta(days=3)).isoformat()
++        with self.assertRaisesMessage(FeedError, "dated in the future"):
++            refresh_epss(config, epss_document(self.rows, score_date=future))
++        self.assertFalse(EpssScore.objects.exists())
++
++    def test_a_stored_future_date_does_not_block_later_scores(self):
++        config = configure(enable_epss=True)
++        VulnIntelConfiguration.objects.update(epss_score_date=django_timezone.now().date() + timedelta(days=3650))
++        config.refresh_from_db()
++        refresh_epss(config, epss_document(self.rows))
++        config.refresh_from_db()
++        self.assertEqual(config.epss_score_date, date(2026, 11, 22))
++
++    def test_keeps_a_score_looked_up_while_the_file_was_downloading(self):
++        # The finding gained a CVE ID, and a lookup stored its score, after the refresh had
++        # already listed the CVE IDs to keep
++        config = configure(enable_epss=True)
++        wanted = referenced_cves()
++        FindingFactory(cves=["CVE-2023-4966"])
++        EpssScore.objects.create(cve_id="CVE-2023-4966", epss="0.7", percentile="0.9", score_date=date(2026, 11, 22))
++        apply_epss(feeds.parse_epss(epss_document(self.rows), wanted=wanted), config, wanted)
++        self.assertTrue(EpssScore.objects.filter(cve_id="CVE-2023-4966").exists())
 +
 +    @mock.patch(DOWNLOAD)
 +    def test_skips_download_when_no_cves_are_referenced(self, download):
@@ -7856,6 +8558,68 @@ index 00000000..564a7f64
 +        self.assertEqual(VulnIntelConfiguration.objects.get().request_timeout, 120)
 +
 +
++@mock.patch.object(feeds, "MIN_KEV_ENTRIES", 2)
++class ScheduleRealignmentTests(TestCase):
++    """The scheduler sets the next run to "now plus the interval"; each refresh puts it back on the Run Time."""
++
++    def next_run_after_refresh(self, frequency, scheduler_next_run):
++        configure(enable_kev=True, update_frequency=frequency, run_at=time(14, 0))
++        Schedule.objects.filter(func=REFRESH_TASK).update(next_run=scheduler_next_run)
++        with mock.patch(DOWNLOAD) as download:
++            download.return_value = kev_document([kev_entry("CVE-2021-44228"), kev_entry("CVE-2014-0160")])
++            refresh_vulnerability_intel()
++        return Schedule.objects.get(func=REFRESH_TASK).next_run
++
++    def test_daily_drift_is_removed(self):
++        drifted = datetime(2026, 12, 2, 14, 0, 47, tzinfo=timezone.utc)
++        self.assertEqual(
++            self.next_run_after_refresh(VulnIntelConfiguration.FREQUENCY_DAILY, drifted),
++            datetime(2026, 12, 2, 14, 0, tzinfo=timezone.utc),
++        )
++
++    def test_a_late_run_does_not_move_the_following_ones(self):
++        # The worker was down at 14:00 and the refresh ran at 22:10, so the scheduler chose 22:10 tomorrow
++        late = datetime(2026, 12, 4, 22, 10, 17, tzinfo=timezone.utc)
++        self.assertEqual(
++            self.next_run_after_refresh(VulnIntelConfiguration.FREQUENCY_DAILY, late),
++            datetime(2026, 12, 4, 14, 0, tzinfo=timezone.utc),
++        )
++
++    def test_six_hourly_runs_stay_on_the_grid(self):
++        drifted = datetime(2026, 12, 2, 8, 1, 47, tzinfo=timezone.utc)
++        self.assertEqual(
++            self.next_run_after_refresh(VulnIntelConfiguration.FREQUENCY_6_HOURS, drifted),
++            datetime(2026, 12, 2, 8, 0, tzinfo=timezone.utc),
++        )
++
++    def test_weekly_runs_keep_their_time_of_day(self):
++        drifted = datetime(2026, 12, 9, 14, 0, 47, tzinfo=timezone.utc)
++        self.assertEqual(
++            self.next_run_after_refresh(VulnIntelConfiguration.FREQUENCY_WEEKLY, drifted),
++            datetime(2026, 12, 9, 14, 0, tzinfo=timezone.utc),
++        )
++
++    def test_a_run_on_time_is_left_alone(self):
++        on_time = datetime(2026, 12, 2, 14, 0, tzinfo=timezone.utc)
++        self.assertEqual(self.next_run_after_refresh(VulnIntelConfiguration.FREQUENCY_DAILY, on_time), on_time)
++
++    def test_no_schedule_is_not_an_error(self):
++        configure(enable_kev=True, update_frequency=VulnIntelConfiguration.FREQUENCY_DISABLED)
++        self.assertFalse(Schedule.objects.filter(func=REFRESH_TASK).exists())
++        with mock.patch(DOWNLOAD) as download:
++            download.return_value = kev_document([kev_entry("CVE-2021-44228"), kev_entry("CVE-2014-0160")])
++            self.assertIn("2 entries", refresh_vulnerability_intel())
++        self.assertFalse(Schedule.objects.filter(func=REFRESH_TASK).exists())
++
++    def test_a_realignment_failure_does_not_fail_the_refresh(self):
++        configure(enable_kev=True)
++        with mock.patch(DOWNLOAD) as download, mock.patch(
++            "ghostwriter.vulnintel.schedule.realign_next_run", side_effect=RuntimeError("locked")
++        ):
++            download.return_value = kev_document([kev_entry("CVE-2021-44228"), kev_entry("CVE-2014-0160")])
++            self.assertIn("2 entries", refresh_vulnerability_intel())
++
++
 +class LookupEpssScoresTests(TestCase):
 +    @mock.patch(DOWNLOAD)
 +    def test_does_nothing_when_disabled(self, download):
@@ -7876,6 +8640,15 @@ index 00000000..564a7f64
 +        self.assertNotIn("CVE-2014-0160", url)
 +        self.assertEqual(EpssScore.objects.get(cve_id="CVE-2014-0160").epss, 0.5)
 +        self.assertEqual(EpssScore.objects.get(cve_id="CVE-2021-44228").score_date, date(2026, 11, 22))
++
++    @mock.patch(DOWNLOAD)
++    def test_stores_only_the_cves_it_asked_for(self, download):
++        configure(enable_epss=True)
++        download.return_value = epss_api_document(
++            [("CVE-2021-44228", "0.9", "0.9", "2026-11-22"), ("CVE-1999-0001", "0.5", "0.5", "2026-11-22")]
++        )
++        self.assertEqual(lookup_epss_scores(["CVE-2021-44228"]), "EPSS lookup: 1 of 1 CVE IDs scored")
++        self.assertEqual(list(EpssScore.objects.values_list("cve_id", flat=True)), ["CVE-2021-44228"])
 +
 +    @mock.patch("ghostwriter.vulnintel.tasks.EPSS_API_BATCH", 2)
 +    @mock.patch(DOWNLOAD)
@@ -7900,9 +8673,41 @@ index 00000000..564a7f64
 +        refresh_kev(config, kev_document([kev_entry("CVE-2021-44228"), kev_entry("CVE-2014-0160")]))
 +        config.refresh_from_db()
 +        self.assertEqual(config.kev_released_at, datetime(2026, 11, 20, 17, 48, 39, 151600, tzinfo=timezone.utc))
+diff --git a/ghostwriter/vulnintel/views.py b/ghostwriter/vulnintel/views.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..b203bfd6d0a5d6532ff738118a67dfe605e7cef2
+--- /dev/null
++++ b/ghostwriter/vulnintel/views.py
+@@ -0,0 +1,26 @@
++"""This contains the views used by the Vulnerability Intelligence application."""
++
++# Django Imports
++from django.http import JsonResponse
++
++# Ghostwriter Libraries
++from ghostwriter.api.views import HasuraEventView
++from ghostwriter.vulnintel.signals import queue_epss_lookup
++
++
++class GraphqlFindingCvesChangeEvent(HasuraEventView):
++    """
++    After a :model:`reporting.Finding` or :model:`reporting.ReportFindingLink` entry is inserted, or
++    its CVE IDs are changed, through the GraphQL API, queue an EPSS lookup for CVE IDs that have no
++    stored score yet.
++
++    The collaborative editor saves findings through GraphQL, which never runs the models' ``save()``
++    and so never sends the ``post_save`` signal that covers changes made by Django itself.
++    """
++
++    def post(self, request, *args, **kwargs):
++        new = self.new_data if isinstance(self.new_data, dict) else {}
++        old = self.old_data if isinstance(self.old_data, dict) else {}
++        if new.get("cves") and new.get("cves") != old.get("cves"):
++            queue_epss_lookup(new["cves"])
++        return JsonResponse(self.data, status=self.status)
 diff --git a/ghostwriter/vulnintel/xlsx.py b/ghostwriter/vulnintel/xlsx.py
 new file mode 100644
-index 00000000..e8e08ed5
+index 0000000000000000000000000000000000000000..e8e08ed5fdccb0bb07e6d24b492b40d3b07c915f
 --- /dev/null
 +++ b/ghostwriter/vulnintel/xlsx.py
 @@ -0,0 +1,22 @@
@@ -7929,7 +8734,7 @@ index 00000000..e8e08ed5
 +            worksheet.write_string(row, col + offset, "", text_format)
 +    return col + len(HEADERS)
 diff --git a/hasura-docker/metadata/databases/default/tables/public_reporting_finding.yaml b/hasura-docker/metadata/databases/default/tables/public_reporting_finding.yaml
-index 0606cd4b..5d1295ef 100644
+index 0606cd4bbadbe8b70afa9d866810034ed5c78929..176c13c0e7d70c2d318dde37b9dbbe0ae3ec5e02 100644
 --- a/hasura-docker/metadata/databases/default/tables/public_reporting_finding.yaml
 +++ b/hasura-docker/metadata/databases/default/tables/public_reporting_finding.yaml
 @@ -52,6 +52,7 @@ insert_permissions:
@@ -7980,8 +8785,29 @@ index 0606cd4b..5d1295ef 100644
          - description
          - extra_fields
          - finding_guidance
+@@ -201,3 +207,20 @@ delete_permissions:
+                   _eq: X-Hasura-User-Id
+               - enable_finding_delete:
+                   _eq: true
++event_triggers:
++  - name: ChangeFindingCves
++    definition:
++      enable_manual: false
++      insert:
++        columns: '*'
++      update:
++        columns:
++          - cves
++    retry_conf:
++      interval_sec: 10
++      num_retries: 0
++      timeout_sec: 60
++    webhook: '{{ACTIONS_URL_BASE}}/event/finding/cves'
++    headers:
++      - name: Hasura-Action-Secret
++        value_from_env: HASURA_ACTION_SECRET
 diff --git a/hasura-docker/metadata/databases/default/tables/public_reporting_reportfindinglink.yaml b/hasura-docker/metadata/databases/default/tables/public_reporting_reportfindinglink.yaml
-index 0d95225c..c1670f9c 100644
+index 0d95225c7cb3e420ff7e50f81e3075e312dc0be6..188c4339780cad971caefd8fd4075dc993420a51 100644
 --- a/hasura-docker/metadata/databases/default/tables/public_reporting_reportfindinglink.yaml
 +++ b/hasura-docker/metadata/databases/default/tables/public_reporting_reportfindinglink.yaml
 @@ -77,6 +77,7 @@ insert_permissions:
@@ -8040,9 +8866,29 @@ index 0d95225c..c1670f9c 100644
          - description
          - extra_fields
          - finding_guidance
+@@ -353,3 +360,19 @@ event_triggers:
+     headers:
+       - name: Hasura-Action-Secret
+         value_from_env: HASURA_ACTION_SECRET
++  - name: ChangeReportFindingCves
++    definition:
++      enable_manual: false
++      insert:
++        columns: '*'
++      update:
++        columns:
++          - cves
++    retry_conf:
++      interval_sec: 10
++      num_retries: 0
++      timeout_sec: 60
++    webhook: '{{ACTIONS_URL_BASE}}/event/finding/cves'
++    headers:
++      - name: Hasura-Action-Secret
++        value_from_env: HASURA_ACTION_SECRET
 diff --git a/hasura-docker/metadata/databases/default/tables/public_vulnintel_epssscore.yaml b/hasura-docker/metadata/databases/default/tables/public_vulnintel_epssscore.yaml
 new file mode 100644
-index 00000000..bafa3827
+index 0000000000000000000000000000000000000000..bafa382742631d94f78ba4a997fa395559bd133c
 --- /dev/null
 +++ b/hasura-docker/metadata/databases/default/tables/public_vulnintel_epssscore.yaml
 @@ -0,0 +1,35 @@
@@ -8083,7 +8929,7 @@ index 00000000..bafa3827
 +      filter: {}
 diff --git a/hasura-docker/metadata/databases/default/tables/public_vulnintel_knownexploitedvulnerability.yaml b/hasura-docker/metadata/databases/default/tables/public_vulnintel_knownexploitedvulnerability.yaml
 new file mode 100644
-index 00000000..61a33023
+index 0000000000000000000000000000000000000000..61a3302357da25cb0139fe6d838f29a0e19b2d27
 --- /dev/null
 +++ b/hasura-docker/metadata/databases/default/tables/public_vulnintel_knownexploitedvulnerability.yaml
 @@ -0,0 +1,53 @@
@@ -8141,7 +8987,7 @@ index 00000000..61a33023
 +        - updated_at
 +      filter: {}
 diff --git a/hasura-docker/metadata/databases/default/tables/tables.yaml b/hasura-docker/metadata/databases/default/tables/tables.yaml
-index 14716720..ce395469 100644
+index 147167201713151348f97f03f346f881d8a6a567..ce395469a330a6e922571885ef6307386cd27989 100644
 --- a/hasura-docker/metadata/databases/default/tables/tables.yaml
 +++ b/hasura-docker/metadata/databases/default/tables/tables.yaml
 @@ -71,3 +71,5 @@
@@ -8151,7 +8997,7 @@ index 14716720..ce395469 100644
 +- "!include public_vulnintel_epssscore.yaml"
 +- "!include public_vulnintel_knownexploitedvulnerability.yaml"
 diff --git a/javascript/src/__generated__/gql.ts b/javascript/src/__generated__/gql.ts
-index 0a83d857..4e817a7e 100644
+index 0a83d8572da158ad752a76ba3f5afdde8678eb0d..4e817a7e10b5a3040b4b6bed232feadebbb5d89e 100644
 --- a/javascript/src/__generated__/gql.ts
 +++ b/javascript/src/__generated__/gql.ts
 @@ -14,7 +14,7 @@ import type { TypedDocumentNode as DocumentNode } from '@graphql-typed-document-
@@ -8209,7 +9055,7 @@ index 0a83d857..4e817a7e 100644
   * The gql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
   */
 diff --git a/javascript/src/__generated__/graphql.ts b/javascript/src/__generated__/graphql.ts
-index 37f0769e..726f1f3d 100644
+index 37f0769eb7355b48fc0af7cd62bba8794ccfa957..726f1f3d501978d8aeede4f1b721b709aef92cc4 100644
 --- a/javascript/src/__generated__/graphql.ts
 +++ b/javascript/src/__generated__/graphql.ts
 @@ -1042,6 +1042,7 @@ export type Finding_Bool_Exp = {
@@ -8299,7 +9145,7 @@ index 37f0769e..726f1f3d 100644
  export const Get_Report_Observation_LinkDocument = {"kind":"Document","definitions":[{"kind":"OperationDefinition","operation":"query","name":{"kind":"Name","value":"GET_REPORT_OBSERVATION_LINK"},"variableDefinitions":[{"kind":"VariableDefinition","variable":{"kind":"Variable","name":{"kind":"Name","value":"id"}},"type":{"kind":"NonNullType","type":{"kind":"NamedType","name":{"kind":"Name","value":"bigint"}}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"reportedObservation_by_pk"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"id"},"value":{"kind":"Variable","name":{"kind":"Name","value":"id"}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"title"}},{"kind":"Field","name":{"kind":"Name","value":"description"}},{"kind":"Field","name":{"kind":"Name","value":"extraFields"}}]}},{"kind":"Field","name":{"kind":"Name","value":"tags"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"model"},"value":{"kind":"StringValue","value":"report_observation_link","block":false}},{"kind":"Argument","name":{"kind":"Name","value":"id"},"value":{"kind":"Variable","name":{"kind":"Name","value":"id"}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"tags"}}]}},{"kind":"Field","name":{"kind":"Name","value":"extraFieldSpec"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"where"},"value":{"kind":"ObjectValue","fields":[{"kind":"ObjectField","name":{"kind":"Name","value":"targetModel"},"value":{"kind":"ObjectValue","fields":[{"kind":"ObjectField","name":{"kind":"Name","value":"_eq"},"value":{"kind":"StringValue","value":"reporting.Observation","block":false}}]}}]}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"internalName"}},{"kind":"Field","name":{"kind":"Name","value":"type"}}]}}]}}]} as unknown as DocumentNode<Get_Report_Observation_LinkQuery, Get_Report_Observation_LinkQueryVariables>;
  export const Set_Report_Observation_LinkDocument = {"kind":"Document","definitions":[{"kind":"OperationDefinition","operation":"mutation","name":{"kind":"Name","value":"SET_REPORT_OBSERVATION_LINK"},"variableDefinitions":[{"kind":"VariableDefinition","variable":{"kind":"Variable","name":{"kind":"Name","value":"id"}},"type":{"kind":"NonNullType","type":{"kind":"NamedType","name":{"kind":"Name","value":"bigint"}}}},{"kind":"VariableDefinition","variable":{"kind":"Variable","name":{"kind":"Name","value":"title"}},"type":{"kind":"NonNullType","type":{"kind":"NamedType","name":{"kind":"Name","value":"String"}}}},{"kind":"VariableDefinition","variable":{"kind":"Variable","name":{"kind":"Name","value":"description"}},"type":{"kind":"NonNullType","type":{"kind":"NamedType","name":{"kind":"Name","value":"String"}}}},{"kind":"VariableDefinition","variable":{"kind":"Variable","name":{"kind":"Name","value":"tags"}},"type":{"kind":"NonNullType","type":{"kind":"ListType","type":{"kind":"NonNullType","type":{"kind":"NamedType","name":{"kind":"Name","value":"String"}}}}}},{"kind":"VariableDefinition","variable":{"kind":"Variable","name":{"kind":"Name","value":"extraFields"}},"type":{"kind":"NonNullType","type":{"kind":"NamedType","name":{"kind":"Name","value":"jsonb"}}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"update_reportedObservation_by_pk"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"pk_columns"},"value":{"kind":"ObjectValue","fields":[{"kind":"ObjectField","name":{"kind":"Name","value":"id"},"value":{"kind":"Variable","name":{"kind":"Name","value":"id"}}}]}},{"kind":"Argument","name":{"kind":"Name","value":"_set"},"value":{"kind":"ObjectValue","fields":[{"kind":"ObjectField","name":{"kind":"Name","value":"title"},"value":{"kind":"Variable","name":{"kind":"Name","value":"title"}}},{"kind":"ObjectField","name":{"kind":"Name","value":"description"},"value":{"kind":"Variable","name":{"kind":"Name","value":"description"}}},{"kind":"ObjectField","name":{"kind":"Name","value":"extraFields"},"value":{"kind":"Variable","name":{"kind":"Name","value":"extraFields"}}}]}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"id"}}]}},{"kind":"Field","name":{"kind":"Name","value":"setTags"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"model"},"value":{"kind":"StringValue","value":"report_observation_link","block":false}},{"kind":"Argument","name":{"kind":"Name","value":"id"},"value":{"kind":"Variable","name":{"kind":"Name","value":"id"}}},{"kind":"Argument","name":{"kind":"Name","value":"tags"},"value":{"kind":"Variable","name":{"kind":"Name","value":"tags"}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"tags"}}]}}]}}]} as unknown as DocumentNode<Set_Report_Observation_LinkMutation, Set_Report_Observation_LinkMutationVariables>;
 diff --git a/javascript/src/collab_server/handlers/finding.ts b/javascript/src/collab_server/handlers/finding.ts
-index 92fa999f..1407db36 100644
+index 92fa999f965a5e203599bdf9d6bb22ef5a97f082..1407db36cc19f65982738b21483afe15c30295f2 100644
 --- a/javascript/src/collab_server/handlers/finding.ts
 +++ b/javascript/src/collab_server/handlers/finding.ts
 @@ -3,6 +3,7 @@ import { simpleModelHandler } from "../base_handler";
@@ -8337,7 +9183,7 @@ index 92fa999f..1407db36 100644
                  severityId: plainFields.get("severityId"),
  
 diff --git a/javascript/src/collab_server/handlers/report_finding_link.ts b/javascript/src/collab_server/handlers/report_finding_link.ts
-index d5f4ed4e..49ac6fec 100644
+index d5f4ed4ea9e5447f73ae8304f2c4d82878f9eeeb..49ac6fecfda4cffdbe2bd0d04f8ed2ac0d126105 100644
 --- a/javascript/src/collab_server/handlers/report_finding_link.ts
 +++ b/javascript/src/collab_server/handlers/report_finding_link.ts
 @@ -3,6 +3,7 @@ import { simpleModelHandler } from "../base_handler";
@@ -8375,7 +9221,7 @@ index d5f4ed4e..49ac6fec 100644
                  severityId: plainFields.get("severityId"),
  
 diff --git a/javascript/src/frontend/collab_forms/forms_common/finding.tsx b/javascript/src/frontend/collab_forms/forms_common/finding.tsx
-index d3d6a281..b68b62dd 100644
+index d3d6a28102323254941ab39ab215ccecec787b9d..b68b62dd7546927ec3051bd43f29c47083745dc1 100644
 --- a/javascript/src/frontend/collab_forms/forms_common/finding.tsx
 +++ b/javascript/src/frontend/collab_forms/forms_common/finding.tsx
 @@ -14,6 +14,11 @@ import {
@@ -8421,7 +9267,7 @@ index d3d6a281..b68b62dd 100644
                          provider={provider}
                          connected={connected}
 diff --git a/javascript/src/frontend/collab_forms/plain_editors/tag_editor.tsx b/javascript/src/frontend/collab_forms/plain_editors/tag_editor.tsx
-index 62e6b474..bee9db5d 100644
+index 62e6b474a03c42bb1adda19694988f5f464dfb82..bee9db5d9e1d79f2c1a067f50d3f972fb7d9bffd 100644
 --- a/javascript/src/frontend/collab_forms/plain_editors/tag_editor.tsx
 +++ b/javascript/src/frontend/collab_forms/plain_editors/tag_editor.tsx
 @@ -1,4 +1,4 @@
@@ -8486,14 +9332,17 @@ index 62e6b474..bee9db5d 100644
          taggify.current.on("blur", onBlur);
 diff --git a/javascript/src/services/cve.ts b/javascript/src/services/cve.ts
 new file mode 100644
-index 00000000..66298fe8
+index 0000000000000000000000000000000000000000..2783e8ea9bea94f12159ce74a7ab63c6b465dd3e
 --- /dev/null
 +++ b/javascript/src/services/cve.ts
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,49 @@
 +/// CVE identifier helpers shared by the collaboration server and the browser forms.
 +
-+/** A CVE identifier: the year, then a sequence number of at least four digits. */
-+export const CVE_ID_PATTERN = /^CVE-\d{4}-\d{4,}$/;
++/**
++ * A CVE identifier: the year, then a sequence number of four to nineteen ASCII digits.
++ * The same bounds as `CVE_ID_PATTERN` in `ghostwriter/reporting/validators.py`.
++ */
++export const CVE_ID_PATTERN = /^CVE-[0-9]{4}-[0-9]{4,19}$/;
 +
 +/** Characters that separate CVE identifiers typed or pasted into the editor. */
 +export const CVE_ID_DELIMITERS = "[,;\\s]+";
@@ -8503,9 +9352,10 @@ index 00000000..66298fe8
 +    return value.trim().toUpperCase();
 +}
 +
-+function sortKey(cve: string): [number, number] {
++/** The year, and the sequence number without leading zeros (kept as text: it can exceed 2^53). */
++function sortKey(cve: string): [number, string] {
 +    const [, year, number] = cve.split("-");
-+    return [parseInt(year, 10), parseInt(number, 10)];
++    return [parseInt(year, 10), number.replace(/^0+(?=[0-9])/, "")];
 +}
 +
 +/**
@@ -8523,7 +9373,8 @@ index 00000000..66298fe8
 +    return Array.from(valid).sort((a, b) => {
 +        const [ay, an] = sortKey(a);
 +        const [by, bn] = sortKey(b);
-+        return ay - by || an - bn;
++        // Numbers of equal length compare correctly as text
++        return ay - by || an.length - bn.length || (an < bn ? -1 : an > bn ? 1 : 0);
 +    });
 +}
 +
@@ -8536,10 +9387,10 @@ index 00000000..66298fe8
 +}
 diff --git a/javascript/tests/e2e/cve_ids.spec.ts b/javascript/tests/e2e/cve_ids.spec.ts
 new file mode 100644
-index 00000000..9cb72ea3
+index 0000000000000000000000000000000000000000..05baeb6063f191a8aaa2a83ddc2e85d528a8c925
 --- /dev/null
 +++ b/javascript/tests/e2e/cve_ids.spec.ts
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,78 @@
 +import { expect, test } from "@playwright/test";
 +
 +import {
@@ -8572,6 +9423,32 @@ index 00000000..9cb72ea3
 +    ).toEqual(["CVE-2014-0160", "CVE-2021-9999", "CVE-2021-10000"]);
 +    expect(cleanCves(null)).toEqual([]);
 +    expect(cleanCves({ cve: "CVE-2021-44228" })).toEqual([]);
++});
++
++test("oversized and non-ASCII identifiers are dropped, as the server drops them", () => {
++    const longest = "CVE-2021-" + "9".repeat(19);
++    expect(CVE_ID_PATTERN.test(longest)).toBe(true);
++    expect(CVE_ID_PATTERN.test("CVE-2021-" + "9".repeat(20))).toBe(false);
++    expect(CVE_ID_PATTERN.test("CVE-２０２１-４４２２８")).toBe(false);
++    expect(
++        cleanCves(["CVE-2021-" + "9".repeat(5000), "CVE-２０２１-４４２２８", "CVE-2021-44228"])
++    ).toEqual(["CVE-2021-44228"]);
++});
++
++test("sequence numbers too large for a JavaScript number still sort by value", () => {
++    expect(
++        cleanCves([
++            "CVE-2021-9007199254740993",
++            "CVE-2021-9007199254740992",
++            "CVE-2021-0010000",
++            "CVE-2021-9999",
++        ])
++    ).toEqual([
++        "CVE-2021-9999",
++        "CVE-2021-0010000",
++        "CVE-2021-9007199254740992",
++        "CVE-2021-9007199254740993",
++    ]);
 +});
 +
 +test("typed identifiers split on commas, semicolons, and whitespace", () => {
