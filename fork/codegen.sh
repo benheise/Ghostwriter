@@ -5,7 +5,8 @@
 #
 # Starts a throwaway Postgres, applies this checkout's migrations with the upstream Django image, starts
 # the upstream Hasura image with this checkout's metadata, checks the metadata is consistent, then runs
-# GraphQL codegen, the TypeScript check, and the collaboration GraphQL authorization test in javascript/. Image tags follow VERSION unless
+# GraphQL codegen, the TypeScript check, the collaboration GraphQL authorization test, and the CVE ID
+# helper tests in javascript/. Image tags follow VERSION unless
 # GW_TEST_IMAGE_TAG is set. Needs Docker, Node and npm.
 set -euo pipefail
 
@@ -30,10 +31,17 @@ docker network create "$id" >/dev/null
 docker run -d --name "$id-postgres" --network "$id" --network-alias postgres \
     -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD="$password" -e POSTGRES_DB=ghostwriter \
     "$registry/ghostwriter_postgres:$tag" >/dev/null
-for _ in $(seq 1 60); do
-    docker exec "$id-postgres" pg_isready -U postgres >/dev/null 2>&1 && break
+# Over TCP: the image's first-start setup server listens on the Unix socket only, and would look
+# ready just before it restarts
+postgres_ready=false
+for _ in $(seq 1 90); do
+    if docker exec "$id-postgres" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then
+        postgres_ready=true
+        break
+    fi
     sleep 1
 done
+[ "$postgres_ready" = true ] || { echo "Postgres did not become ready" >&2; exit 1; }
 
 echo "Applying migrations"
 docker run --rm --network "$id" -u "$(id -u):$(id -g)" -e HOME=/tmp \
@@ -85,4 +93,6 @@ NO_PROXY="$address,${NO_PROXY:-}" no_proxy="$address,${no_proxy:-}" \
     npx graphql-codegen
 npm run check
 npm run test:collab-graphql-auth
+# The CVE ID helpers shared by the editor and the collaboration server; these tests need no browser
+npx playwright test tests/e2e/cve_ids.spec.ts --project=chromium --reporter=line --output="$(mktemp -d)"
 git -C "$root" status --short -- javascript/src/__generated__

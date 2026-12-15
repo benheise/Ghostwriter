@@ -32,10 +32,17 @@ docker run -d --name "$id-postgres" --network "$id" --network-alias postgres \
 docker run -d --name "$id-redis" --network "$id" --network-alias redis \
     "$registry/ghostwriter_redis:$tag" >/dev/null
 
-for _ in $(seq 1 60); do
-    docker exec "$id-postgres" pg_isready -U postgres >/dev/null 2>&1 && break
+# Over TCP: the image's first-start setup server listens on the Unix socket only, and would look
+# ready just before it restarts
+postgres_ready=false
+for _ in $(seq 1 90); do
+    if docker exec "$id-postgres" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then
+        postgres_ready=true
+        break
+    fi
     sleep 1
 done
+[ "$postgres_ready" = true ] || { echo "Postgres did not become ready" >&2; exit 1; }
 
 image="$registry/ghostwriter_django:$tag"
 wheels="${GW_TEST_WHEELS:-${XDG_CACHE_HOME:-$HOME/.cache}/gw-fork-test-wheels/$tag}"
