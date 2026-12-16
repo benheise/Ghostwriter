@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 15 Dec 2026 13:20:06 +0000
+Subject: [PATCH 8/8] Added the fork's changes to the changelog
+
+---
+ CHANGELOG.md | 36 ++++++++++++++++++++++++++++++++++++
+ 1 file changed, 36 insertions(+)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 022bd86f5888fe5846df2a8ae7d798c32922ab5c..a959971c4404fe52b657ebe990ba23dbde4057eb 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
+ 
+ ## [Unreleased]
+ 
++### Added
++
++* Added a CVE IDs field to library findings and report findings
++  * Findings store a validated list of CVE identifiers, which is copied when a finding is added to a report or a report finding is cloned to the library
++  * The collaborative finding forms have a CVE IDs editor that upper-cases entries and ignores anything that is not a CVE identifier
++  * The IDs are available to report templates as `finding.cves`, in the JSON and Excel reports, in finding CSV imports and exports as a `cves` column, and through the GraphQL API
++  * The findings library can be filtered and searched by CVE ID, shows the IDs on finding pages, and offers a hidden-by-default CVE IDs table column
++  * The new `extract_cves` management command fills the field from CVE identifiers already written in findings' text
++* Added a local copy of the CISA KEV catalog and FIRST EPSS scores, refreshed on a schedule you set
++  * Both sources are off by default; the new Vulnerability Intelligence Configuration page enables them and sets the update frequency (every 6 or 12 hours, daily, weekly, or manual) and the time of day
++  * Saving the configuration creates, changes, or removes the Django Q schedule for the refresh, and the page shows the next run, the last results, and a Refresh Now button
++  * The whole KEV catalog is kept, with removed entries marked; EPSS scores are kept for the CVE IDs findings reference, and a CVE ID newly added to a finding is looked up through FIRST's API
++  * Downloads are checked for size, shape, and age, so a failed or truncated download never replaces stored data
++  * The `import_kev` and `import_epss` management commands load offline copies, and `refresh_vuln_intel` runs a refresh from the command line
++  * The data is available read-only in the admin panel and through GraphQL (`knownExploitedVulnerability` and `epssScore`) for the user and manager roles
++* Added KEV and EPSS data for each finding's CVE IDs to reports and finding pages
++  * Report templates get `finding.kev`, `kev_cves`, `kev_due_date`, `kev_ransomware`, `epss_max`, `epss_max_percentile`, `epss_max_cve`, `epss_over_threshold`, and a per-CVE `vuln_intel` list, plus a report-level `vuln_intel` with the dates the data was current and three new `totals`; the template linter knows them all
++  * The Excel report adds KEV, KEV Due Date, Known Ransomware Use, Highest EPSS, and EPSS Percentile columns
++  * Library finding pages show a KEV badge and EPSS score for each CVE ID, and the findings library and report findings tables show one KEV badge (plus a Ransomware badge when CISA records ransomware use) and the highest EPSS score per finding; in the report findings table they sit beside the CVSS score rather than after the title
++  * A new EPSS threshold setting (10% by default) highlights high scores and sets `totals.findings_epss_over`
++  * Every KEV and EPSS date also comes in `YYYY-MM-DD` form, in a key ending in `_iso` (such as `finding.kev_due_date_iso`), so templates can compare dates whatever the server's date format
++
++### Fixed
++
++* Fixed a CVE ID with an oversized sequence number breaking the findings library, the report page, report generation, and the EPSS refresh; CVE IDs are now limited to ASCII digits and sequence numbers of four to nineteen digits, in the editor and on the server
++* Fixed CVE IDs saved in the collaborative editor or through GraphQL never getting their EPSS lookup; Hasura now reports those changes to Ghostwriter with two event triggers
++* Fixed the vulnerability intelligence refresh drifting off its configured Run Time, and staying shifted after one late run
++* Fixed one feed with a future date blocking every later refresh; such feeds are now rejected, and a stored future date no longer counts
++* Hardened vulnerability intelligence downloads: redirects are followed only to HTTPS, a whole download has a time limit, the decompressed size is capped as data is unpacked, malformed files fail with a clear message, an EPSS lookup stores only the CVE IDs it asked for, a refresh no longer removes a score looked up while it was downloading, and messages leave out credentials in feed addresses
++* Fixed the `format_datetime` and `add_days` filters reading dates in a day-first numeric `DATE_FORMAT` (such as `d/m/Y`) month-first, so `report_date|format_datetime("Y-m-d")` on 3 November gave 11 March
++* Fixed searching the findings library for `[`, `]`, or a quote matching every finding through the stored CVE ID list
++* Fixed the severity under each finding in the default Word template being blank; the template now prints `severity_rt` with the `{{r ... }}` rich-text tag
++* Fixed the default report and project download filenames omitting the project type; they referred to `project.project_type`, which is not in the report context, and now use `project.type` (a migration updates saved filenames that use the old variable)
++* Fixed template footnote styles never being applied when a Word template names them `footnote text` and `footnote reference`, and report generation failing when a template names the paragraph style `Footnote Text`; the template linter now also describes Footnote Text as a paragraph style
++* Fixed PowerPoint finding notes starting with the literal text `finding["title"]` instead of the finding's title, and a stray comma under the network detection heading
++
+ ## [7.3.9] - 16 December 2026
+ 
+ ### Added

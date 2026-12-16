@@ -1,0 +1,9 @@
+626d79b3d87ba622eae0d2e1ffabdfcb0e427dcc307b34e450f1df0a2cb63883  0001-Fixed-defects-in-the-default-report-templates-and-ex.patch
+7e35aea79b8280dfac17afbb0467dbf6678eebe126f355e970c7e9becb751920  0002-Added-CVE-IDs-to-library-and-report-findings.patch
+23a6c595556703bddc40b4b865b5d245b2b9e10d8d008287f7403f55ae4f4d04  0003-Added-a-scheduled-local-copy-of-the-CISA-KEV-catalog.patch
+6a11a5cce85103b010b01d1963f221b8de68e8341cfb1ee77054f1aade6ab6ed  0004-Added-KEV-and-EPSS-data-to-reports-and-finding-pages.patch
+ec729f12c33951e10a75cde56bb1f4b476e88160c93783593a4adff19bbc39b7  0005-Added-ISO-dates-to-the-KEV-and-EPSS-report-keys.patch
+a25b8bbe68c7a5be56751dc601f7340ffc14877bcdd1928e9ec63a97ee358847  0006-Moved-KEV-and-EPSS-badges-beside-the-CVSS-score-in-t.patch
+a4ecb1638c9475b9ae3b024ed2a8df98c315b25a3ca6591f78b50b1469ce237b  0007-Hardened-CVE-IDs-feed-downloads-and-the-refresh-sche.patch
+1728f9900ba7ac2956877742874e0cddd3c9f57facbe7c37c90e70a1450d2798  0008-Added-the-fork-s-changes-to-the-changelog.patch
+1b0bf54d6e8b0ec62b4dd753fdba9236a5c0aed6e0a710904195b0236a031069  ghostwriter-7.3.9-benheise.patch
