@@ -460,7 +460,9 @@ class ProjectSubTaskSerializer(CustomModelSerializer):
         fields = "__all__"
 
     def get_deadline(self, obj):
-        return dateformat.format(obj.deadline, settings.DATE_FORMAT)
+        if obj.deadline:
+            return dateformat.format(obj.deadline, settings.DATE_FORMAT)
+        return ""
 
     def get_marked_complete(self, obj):
         if obj.marked_complete:
@@ -495,7 +497,9 @@ class ProjectObjectiveSerializer(CustomModelSerializer):
         depth = 1
 
     def get_deadline(self, obj):
-        return dateformat.format(obj.deadline, settings.DATE_FORMAT)
+        if obj.deadline:
+            return dateformat.format(obj.deadline, settings.DATE_FORMAT)
+        return ""
 
     def get_percent_complete(self, obj):
         return obj.calculate_status()
