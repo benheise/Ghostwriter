@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily check for a new benheise/Ghostwriter fork commit
+
+[Timer]
+# Before Pi-hole's 04:30 update window. A long run that reaches it waits for
+# pihole-update.service to finish before it stops or swaps any container.
+OnCalendar=*-*-* 02:10
+RandomizedDelaySec=30m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

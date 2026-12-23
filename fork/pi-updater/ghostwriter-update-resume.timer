@@ -1,0 +1,12 @@
+[Unit]
+Description=Finish an unfinished Ghostwriter update or rollback after a boot
+
+[Timer]
+# A timer rather than WantedBy=multi-user.target, so the boot never waits for
+# a resumed switch or rollback (up to hours). Docker has started its
+# containers by then.
+OnBootSec=2min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

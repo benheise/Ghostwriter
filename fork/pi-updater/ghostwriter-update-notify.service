@@ -1,0 +1,33 @@
+[Unit]
+Description=Report a failed Ghostwriter update to NOTIFY_URL
+# Started by OnFailure= in ghostwriter-update.service and ghostwriter-update-resume.service. Does nothing unless
+# NOTIFY_URL is set in @DIR@/updater.env.
+
+[Service]
+Type=oneshot
+Environment=GW_STACK_DIR=@DIR@
+ExecStart=@DIR@/ghostwriter-update.sh --notify-failure
+
+# Reads updater.env and the update service's journal, sends one HTTP request.
+# It writes nothing and needs no Docker access.
+ProtectSystem=strict
+ReadOnlyPaths=@DIR@
+InaccessiblePaths=-/run/docker.sock -/var/run/docker.sock
+ProtectKernelLogs=yes
+UMask=0077
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+CapabilityBoundingSet=
