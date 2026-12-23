@@ -133,6 +133,13 @@ original value referred to a variable that does not exist. Then check out the un
 back to the pre-built images with Ghostwriter CLI. Hasura drops the fork's two event triggers when it loads the
 unpatched metadata.
 
+## Running the Fork on a Raspberry Pi
+
+`fork/pi-updater/` keeps a Docker Compose install of the fork current on a Raspberry Pi. It builds the fork's
+images from a pinned commit of `master` (or from tags you push), pulls the matching upstream images by digest,
+backs up the database, switches, checks that Ghostwriter works, and rolls back and restores the database if it
+doesn't. See [`pi-updater/README.md`](pi-updater/README.md).
+
 ## Maintaining the Fork
 
 `master` never gets force-pushed. For each upstream release:

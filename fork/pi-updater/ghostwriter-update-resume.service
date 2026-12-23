@@ -1,0 +1,43 @@
+[Unit]
+Description=Finish a Ghostwriter update or rollback that a power loss or reboot cut short
+# Started once, two minutes after boot, by ghostwriter-update-resume.timer (so
+# that boot never waits for it). It never fetches or builds; with nothing
+# unfinished it only checks that the stack came back up. A nightly run that is
+# already going wins. time-sync: the age of a switch is measured with the clock.
+Wants=network-online.target time-sync.target
+After=network-online.target time-sync.target docker.service
+Requires=docker.service
+OnFailure=ghostwriter-update-notify.service
+
+[Service]
+Type=oneshot
+Environment=GW_STACK_DIR=@DIR@
+# git and the docker CLI keep their caches under $HOME
+Environment=HOME=/var/lib/ghostwriter-update
+StateDirectory=ghostwriter-update
+ExecStart=@DIR@/ghostwriter-update.sh --resume
+# Finishing a cut-short switch or rollback; never a build.
+TimeoutStartSec=3h
+
+# The script needs the Docker socket, the stack folder and the network.
+# Check with "systemd-analyze security ghostwriter-update.service".
+ProtectSystem=strict
+ReadWritePaths=@DIR@
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+UMask=0077

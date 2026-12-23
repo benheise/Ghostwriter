@@ -1,0 +1,43 @@
+[Unit]
+Description=Build and apply the newest benheise/Ghostwriter fork commit
+Wants=network-online.target time-sync.target
+# time-sync: the soak window is measured with the clock
+After=network-online.target time-sync.target docker.service
+Requires=docker.service
+# A failed run (build, checks, or a rollback) is sent to NOTIFY_URL
+OnFailure=ghostwriter-update-notify.service
+
+[Service]
+Type=oneshot
+Environment=GW_STACK_DIR=@DIR@
+# git and the docker CLI keep their caches under $HOME
+Environment=HOME=/var/lib/ghostwriter-update
+StateDirectory=ghostwriter-update
+ExecStart=@DIR@/ghostwriter-update.sh
+# Building the django image on a Raspberry Pi 5 takes a while. The script keeps
+# enough of RUN_BUDGET_SECONDS for a switch and a rollback; keep the two equal.
+TimeoutStartSec=6h
+Environment=RUN_BUDGET_SECONDS=21600
+
+# The script needs the Docker socket, the stack folder and the network.
+# Check with "systemd-analyze security ghostwriter-update.service".
+ProtectSystem=strict
+ReadWritePaths=@DIR@
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+UMask=0077
