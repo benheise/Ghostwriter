@@ -39,7 +39,7 @@ source.
    ```bash
    git clone https://github.com/GhostManager/Ghostwriter.git
    cd Ghostwriter
-   git checkout v7.3.9
+   git checkout v7.4.0
    ```
 
    If you already run Ghostwriter from a clone, use that directory and confirm `cat VERSION` matches the patch set.
@@ -48,9 +48,9 @@ source.
 
    ```bash
    git clone --depth 1 https://github.com/benheise/Ghostwriter.git ../ghostwriter-fork
-   (cd ../ghostwriter-fork/fork/patches/v7.3.9 && sha256sum -c SHA256SUMS)
-   git apply --check ../ghostwriter-fork/fork/patches/v7.3.9/ghostwriter-7.3.9-benheise.patch
-   git apply ../ghostwriter-fork/fork/patches/v7.3.9/ghostwriter-7.3.9-benheise.patch
+   (cd ../ghostwriter-fork/fork/patches/v7.4.0 && sha256sum -c SHA256SUMS)
+   git apply --check ../ghostwriter-fork/fork/patches/v7.4.0/ghostwriter-7.4.0-benheise.patch
+   git apply ../ghostwriter-fork/fork/patches/v7.4.0/ghostwriter-7.4.0-benheise.patch
    ```
 
    On macOS, use `shasum -a 256 -c SHA256SUMS`. `git apply` also works in an extracted release archive that isn't a
@@ -60,7 +60,7 @@ source.
    above, if you want each change as its own commit or want only some of them:
 
    ```bash
-   git am --3way ../ghostwriter-fork/fork/patches/v7.3.9/0*.patch
+   git am --3way ../ghostwriter-fork/fork/patches/v7.4.0/0*.patch
    ```
 
    Later patches build on earlier ones, so apply them in order and stop where you like; `0001` works alone. Versions
